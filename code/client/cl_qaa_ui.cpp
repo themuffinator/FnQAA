@@ -26,6 +26,7 @@ Structure:
 */
 #include "client.h"
 #include "cl_qaa_ui.h"
+#include "cl_qaa_ui_glyphs.h"
 #include "cl_qaa_ui_raster.h"
 
 #include "../qaa/qaa_guest_host.h"
@@ -78,6 +79,7 @@ constexpr uint32_t WAIT_FOR_OBJECT = 0x821D29D0;	// (handle, milliseconds): 0 wh
 constexpr uint32_t RESET_EVENT = 0x821F1A30;		// (handle)
 
 // GFx 2.x GFxMovieView (vtable 0x820B0490)
+constexpr uint32_t MOVIE_SET_VARIABLE = 0x2C;		// vtable +: SetVariable(path, const GFxValue &, set type) (0x8265C548)
 constexpr uint32_t MOVIE_GET_VARIABLE = 0x30;		// vtable +: GetVariable(GFxValue *, path) (0x82655768)
 constexpr uint32_t MOVIE_INVOKE = 0x48;				// vtable +: Invoke(path, GFxValue *result, args, count) (0x82658590)
 constexpr uint32_t MOVIE_STAGE_SCALE_X = 0x70;		// +: viewport pixels to stage pixels: x * scale + offset
@@ -504,6 +506,61 @@ std::string Qpath( uint32_t a ) {
 	return p;
 }
 
+/* Files served from memory, under handles above any the engine gives out.
+ * PC deviation: SFUI reads ui/library.gfx and hud.gfx rewritten for the
+ * button prompts (the glyphs section below). Its movie loader opens files
+ * through the menu syscall (UIT_FS_FOPENFILE) and reads them through
+ * FS_Read. */
+struct MemoryFile {
+	std::shared_ptr<const std::vector<uint8_t>> bytes;
+	size_t at = 0;
+};
+constexpr fileHandle_t MEMORY_FILES = 0x4000;
+std::mutex memoryFileLock;
+std::map<fileHandle_t, MemoryFile> memoryFiles;
+
+namespace glyphs {
+std::shared_ptr<const std::vector<uint8_t>> Rewritten( const std::string &qpath );
+}
+
+/* The length, or -1 when the file is the engine's to open. */
+int OpenMemoryFile( const std::string &qpath, fileHandle_t *f ) {
+	const std::shared_ptr<const std::vector<uint8_t>> bytes = glyphs::Rewritten( qpath );
+	if ( !bytes ) {
+		return -1;
+	}
+	std::lock_guard<std::mutex> lock( memoryFileLock );
+	fileHandle_t h = MEMORY_FILES;
+	while ( memoryFiles.count( h ) ) {
+		h++;
+	}
+	memoryFiles[h].bytes = bytes;
+	*f = h;
+	return static_cast<int>( bytes->size() );
+}
+
+/* False when the handle is the engine's. */
+bool ReadMemoryFile( fileHandle_t f, uint32_t buffer, int len, int *read ) {
+	std::lock_guard<std::mutex> lock( memoryFileLock );
+	const auto it = memoryFiles.find( f );
+	if ( it == memoryFiles.end() ) {
+		return false;
+	}
+	MemoryFile &m = it->second;
+	const size_t n = len > 0 ? std::min( static_cast<size_t>( len ), m.bytes->size() - m.at ) : 0;
+	if ( n ) {
+		std::memcpy( QAA_Ptr( buffer ), m.bytes->data() + m.at, n );
+	}
+	m.at += n;
+	*read = static_cast<int>( n );
+	return true;
+}
+
+bool CloseMemoryFile( fileHandle_t f ) {
+	std::lock_guard<std::mutex> lock( memoryFileLock );
+	return memoryFiles.erase( f ) != 0;
+}
+
 void H_FS_FOpenFileRead( void *, qaa_hook_call *c ) {
 	const std::string path = Qpath( R( c, 0 ) );
 	fileHandle_t f = 0;
@@ -518,11 +575,16 @@ void H_FS_FOpenFileRead( void *, qaa_hook_call *c ) {
 void H_FS_Read( void *, qaa_hook_call *c ) {
 	const int len = static_cast<int>( R( c, 1 ) );
 	const fileHandle_t f = static_cast<fileHandle_t>( R( c, 2 ) );
+	int read = 0;
+	if ( ReadMemoryFile( f, R( c, 0 ), len, &read ) ) {
+		c->r[0] = static_cast<uint32_t>( read );
+		return;
+	}
 	c->r[0] = static_cast<uint32_t>( f && len > 0 ? FS_Read( QAA_Ptr( R( c, 0 ) ), len, f ) : 0 );
 }
 
 void H_FS_FCloseFile( void *, qaa_hook_call *c ) {
-	if ( R( c, 0 ) ) {
+	if ( R( c, 0 ) && !CloseMemoryFile( static_cast<fileHandle_t>( R( c, 0 ) ) ) ) {
 		FS_FCloseFile( static_cast<fileHandle_t>( R( c, 0 ) ) );
 	}
 }
@@ -1997,25 +2059,36 @@ void H_UiSyscall( void *, qaa_hook_call *c ) {
 				ch = '/';
 			}
 		}
-		const int len = FS_FOpenFileByMode( p.c_str(), &f, static_cast<fsMode_t>( arg( 3 ) ) );
+		int len = -1;
+		if ( arg( 2 ) && static_cast<fsMode_t>( arg( 3 ) ) == FS_READ ) {
+			len = OpenMemoryFile( p, &f );	// QAA: PC deviation, the button prompts' movie
+		}
+		if ( len < 0 ) {
+			len = FS_FOpenFileByMode( p.c_str(), &f, static_cast<fsMode_t>( arg( 3 ) ) );
+		}
 		if ( arg( 2 ) ) {
 			QAA_StoreS32( arg( 2 ), f );
 		}
 		c->r[0] = static_cast<uint32_t>( len );
 		return;
 	}
-	case UIT_FS_READ:
+	case UIT_FS_READ: {
+		int read = 0;
+		if ( ReadMemoryFile( static_cast<fileHandle_t>( arg( 3 ) ), arg( 1 ), static_cast<int>( arg( 2 ) ), &read ) ) {
+			return;
+		}
 		if ( arg( 3 ) ) {
 			FS_Read( QAA_Ptr( arg( 1 ) ), static_cast<int>( arg( 2 ) ), static_cast<fileHandle_t>( arg( 3 ) ) );
 		}
 		return;
+	}
 	case UIT_FS_WRITE:
 		if ( arg( 3 ) ) {
 			FS_Write( QAA_Ptr( arg( 1 ) ), static_cast<int>( arg( 2 ) ), static_cast<fileHandle_t>( arg( 3 ) ) );
 		}
 		return;
 	case UIT_FS_FCLOSEFILE:
-		if ( arg( 1 ) ) {
+		if ( arg( 1 ) && !CloseMemoryFile( static_cast<fileHandle_t>( arg( 1 ) ) ) ) {
 			FS_FCloseFile( static_cast<fileHandle_t>( arg( 1 ) ) );
 		}
 		return;
@@ -2927,6 +3000,271 @@ bool MouseKeyEvent( int key, bool down ) {
 	return true;
 }
 
+/* ==== button glyphs =========================================================================
+
+PC deviation: retail's button prompts show the Xbox pad's buttons. Here
+they show the device in use: the keyboard's keys, the mouse's buttons, or
+the pad's own (PlayStation, Nintendo). ui/library.gfx's prompt clips, and
+the art hud.gfx draws beside its respawn prompt, are rewritten as SFUI
+reads the movies (OpenMemoryFile, cl_qaa_ui_glyphs.h), and the glyph
+descriptors for the ten buttons are published to every movie as
+_global.fnqaa_<button> (SetVariable, movie vtable +0x2C) when they change.
+
+In the menus the keys are SFUI's own, fixed (its table at 0x827EBBC8):
+Enter is A, Escape is B and Back (FgScene goes back on either), X and Y
+are themselves, keypad 7 and 9 the triggers, keypad 4 and 6 the bumpers
+and keypad Enter Start (Escape too on Match Results, QAA_UI_KeyEvent).
+The mouse's left button is A and the right B. In a game, with no menu
+holding the keys, a prompt names what the player binds: the keyboard or
+mouse key bound to the pad button's command (Back's "scores" shows the key
+bound to +scores), and Escape for Start, which opens the in-game menu.
+While the player is dead the HUD holds the keys and takes RT or A to
+respawn (hud.gfx's onUnhandledKey): there RT shows A's key, as the
+keyboard's RT is keypad 9. */
+namespace glyphs {
+cvar_t *qaa_inputGlyphs;
+int device = -1;					// QAA_INPUT_*, -1 until something is used
+int mouseTravel;					// pixels since another device was used
+std::string published[qaa_glyphs::BUTTON_COUNT];
+std::vector<uint32_t> publishedMovies;
+uint32_t block;						// guest: a GFxValue, a path and a string
+
+/* The front end's movies as served: rewritten once per content */
+struct Cached {
+	size_t size = 0;
+	uint64_t hash = 0;
+	std::shared_ptr<const std::vector<uint8_t>> bytes;
+	std::string failure;
+	bool reported = false;
+};
+std::mutex cacheLock;
+std::map<std::string, Cached> cached;	// by game path, lower case
+
+uint64_t Hash( const void *data, int length ) {
+	uint64_t h = 1469598103934665603ull;
+	for ( int i = 0; i < length; i++ ) {
+		h = ( h ^ static_cast<const uint8_t *>( data )[i] ) * 1099511628211ull;
+	}
+	return h;
+}
+
+/* A front-end movie rewritten (null: any other file, or one with nothing
+ * to rewrite, which is then read as it is). On whichever thread opens it. */
+std::shared_ptr<const std::vector<uint8_t>> Rewritten( const std::string &qpath ) {
+	if ( !qaa_glyphs::IsFrontEndMovie( qpath.c_str() ) ) {
+		return nullptr;
+	}
+	void *data = nullptr;
+	const int length = FS_ReadFile( qpath.c_str(), &data );
+	if ( length <= 0 || !data ) {
+		if ( data ) {
+			FS_FreeFile( data );
+		}
+		return nullptr;
+	}
+	const uint64_t hash = Hash( data, length );
+	std::string key = qpath;
+	for ( char &ch : key ) {
+		ch = static_cast<char>( std::tolower( static_cast<unsigned char>( ch == '\\' ? '/' : ch ) ) );
+	}
+	std::lock_guard<std::mutex> lock( cacheLock );
+	Cached &c = cached[key];
+	if ( c.size != static_cast<size_t>( length ) || c.hash != hash ) {
+		c = Cached();
+		c.size = static_cast<size_t>( length );
+		c.hash = hash;
+		auto out = std::make_shared<std::vector<uint8_t>>();
+		std::string why;
+		if ( qaa_glyphs::PatchMovie( qpath.c_str(), static_cast<const uint8_t *>( data ), static_cast<size_t>( length ),
+				*out, &why ) ) {
+			c.bytes = out;
+		} else if ( qaa_glyphs::IsLibraryMovie( qpath.c_str() ) ) {
+			c.failure = why;	// the other movies mostly have nothing to rewrite
+		}
+	}
+	FS_FreeFile( data );
+	return c.bytes;
+}
+
+bool IsPadKey( int key ) {
+	return ( key >= K_PAD0_SOUTH && key <= K_PAD0_TOUCHPAD ) || ( key >= K_JOY1 && key <= K_AUX16 );
+}
+
+bool IsMouseKey( int key ) {
+	return key >= K_MOUSE1 && key <= K_MWHEELUP;
+}
+
+/* The keyboard or mouse key bound to the same command as a pad key, the
+ * device in use first; 0 if none. */
+int KeyBoundLike( int padKey, bool mouseFirst ) {
+	const char *binding = Key_GetBinding( padKey );
+	if ( !binding || !*binding ) {
+		return 0;
+	}
+	// the same action held or toggled: retail binds Back to "scores", FnQAA Tab to "+scores"
+	const auto action = []( const char *b ) { return b + ( *b == '+' ); };
+	binding = action( binding );
+	int found = 0;
+	for ( int key = 1; key < K_PAD0_SOUTH; key++ ) {
+		if ( IsPadKey( key ) || key == K_CONSOLE ) {
+			continue;
+		}
+		const char *b = Key_GetBinding( key );
+		if ( !b || Q_stricmp( action( b ), binding ) ) {
+			continue;
+		}
+		if ( IsMouseKey( key ) == mouseFirst ) {
+			return key;
+		}
+		if ( !found ) {
+			found = key;
+		}
+	}
+	return found;
+}
+
+/* The face labels SDL reports for a pad type, for qaa_inputGlyphs set to one. */
+const char *FacesFor( const std::string &type ) {
+	if ( !type.compare( 0, 2, "ps" ) ) {
+		return "COST";
+	}
+	if ( type.find( "switch" ) != std::string::npos || type.find( "joycon" ) != std::string::npos ) {
+		return "BAYX";
+	}
+	return "ABXY";
+}
+
+void Descriptors( std::string out[qaa_glyphs::BUTTON_COUNT] ) {
+	using namespace qaa_glyphs;
+	for ( int i = 0; i < BUTTON_COUNT; i++ ) {
+		out[i].clear();
+	}
+	const std::string mode = qaa_inputGlyphs->string;
+	if ( mode == "0" || !Q_stricmp( mode.c_str(), "retail" ) ) {
+		return;
+	}
+	PadStyle pad;
+	pad.type = Cvar_VariableString( "in_gamepadType" );
+	const std::string faces = Cvar_VariableString( "in_gamepadFaces" );
+	if ( faces.size() == 4 ) {
+		std::memcpy( pad.faces, faces.c_str(), 4 );
+	}
+	int dev = device;
+	if ( !Q_stricmp( mode.c_str(), "keyboard" ) ) {
+		dev = QAA_INPUT_KEYBOARD;
+	} else if ( !Q_stricmp( mode.c_str(), "mouse" ) ) {
+		dev = QAA_INPUT_MOUSE;
+	} else if ( mode != "1" && Q_stricmp( mode.c_str(), "auto" ) ) {
+		dev = QAA_INPUT_PAD;	// a pad type: its glyphs
+		pad.type = mode;
+		std::memcpy( pad.faces, FacesFor( mode ), 4 );
+	}
+	if ( dev < 0 ) {
+		dev = pad.type.empty() ? QAA_INPUT_KEYBOARD : QAA_INPUT_PAD;
+	}
+	if ( dev == QAA_INPUT_PAD ) {
+		PadDescriptors( pad, out );
+		return;
+	}
+	const bool mouse = dev == QAA_INPUT_MOUSE;
+	const bool uiKeys = ( QAA_LoadU32( addr::CLS_KEYCATCHERS ) & KEYCATCH_UI ) != 0;
+	if ( cls.state == CA_ACTIVE && !uiKeys ) {
+		static const int padKeys[BUTTON_COUNT] = { K_PAD0_SOUTH, K_PAD0_EAST, K_PAD0_WEST, K_PAD0_NORTH,
+			K_PAD0_RIGHTTRIGGER, K_PAD0_LEFTTRIGGER, K_PAD0_RIGHTSHOULDER, K_PAD0_LEFTSHOULDER, K_PAD0_BACK, K_PAD0_START };
+		for ( int i = 0; i < BUTTON_COUNT; i++ ) {
+			const int key = i == START ? K_ESCAPE : KeyBoundLike( padKeys[i], mouse );
+			out[i] = key ? KeyDescriptor( Key_KeynumToString( key ) ) : std::string();	// unbound: retail's
+		}
+		return;
+	}
+	const bool postgame = QAA_LoadU32( gamestate::ADDRESS ) == gamestate::POSTGAME;
+	// the HUD alone holding the keys (the player is dead): its scene takes RT
+	// or A to respawn, so RT shows A's key, the one a keyboard or mouse has
+	double movies = 0;
+	const uint32_t movie = InputMovie();
+	const bool hud = cls.state == CA_ACTIVE && uiKeys && movie &&
+		GfxNumber( movie, "_global.sceneManager.movies.length", &movies ) && movies <= 1;
+	const char *const a = mouse ? "MOUSE1" : "ENTER";
+	const char *const menuKeys[BUTTON_COUNT] = { a, mouse ? "MOUSE2" : "ESCAPE", "x", "y", hud ? a : "KP_PGUP",
+		"KP_HOME", "KP_RIGHTARROW", "KP_LEFTARROW", "ESCAPE", postgame ? "ESCAPE" : "KP_ENTER" };
+	for ( int i = 0; i < BUTTON_COUNT; i++ ) {
+		out[i] = KeyDescriptor( menuKeys[i] );
+	}
+}
+
+/* SetVariable(path, GFxValue string, SV_Normal). */
+bool SetString( uint32_t movie, const std::string &path, const std::string &value ) {
+	if ( !block && !( block = GCalloc( 0x100 ) ) ) {
+		return false;
+	}
+	const uint32_t v = block, p = block + 0x20, s = block + 0x80;
+	GStrcpy( p, path.c_str(), 0x60 );
+	GStrcpy( s, value.c_str(), 0x80 );
+	QAA_StoreU32( v, GFXV_STRING );
+	QAA_StoreU32( v + 4, 0 );
+	QAA_StoreU32( v + 8, s );
+	QAA_StoreU32( v + 12, 0 );
+	uint64_t ok = 0;
+	return UiCall( QAA_LoadU32( QAA_LoadU32( movie ) + addr::MOVIE_SET_VARIABLE ), { movie, p, v, 0 }, &ok ) && ( ok & 0xFF );
+}
+
+/* Before each step of the update thread, while it is parked. */
+void Publish() {
+	{
+		std::lock_guard<std::mutex> lock( cacheLock );
+		for ( auto &c : cached ) {
+			if ( !c.second.failure.empty() && !c.second.reported ) {
+				Com_Printf( S_COLOR_YELLOW "QAA ui: button prompts keep retail's glyphs (%s: %s)\n", c.first.c_str(),
+					c.second.failure.c_str() );
+				c.second.reported = true;
+			}
+		}
+	}
+	std::string d[qaa_glyphs::BUTTON_COUNT];
+	Descriptors( d );
+	std::vector<uint32_t> movies;
+	const uint32_t count = QAA_LoadU32( sfui + addr::SFUI_MOVIE_COUNT ), list = QAA_LoadU32( sfui + addr::SFUI_MOVIES );
+	for ( uint32_t i = 0; list && i < count && i < 16; i++ ) {
+		if ( const uint32_t m = QAA_LoadU32( list + 4 * i ) ) {
+			movies.push_back( m );
+		}
+	}
+	bool same = movies == publishedMovies;
+	for ( int i = 0; i < qaa_glyphs::BUTTON_COUNT && same; i++ ) {
+		same = d[i] == published[i];
+	}
+	if ( same ) {
+		return;
+	}
+	for ( const uint32_t movie : movies ) {
+		const bool known = std::find( publishedMovies.begin(), publishedMovies.end(), movie ) != publishedMovies.end();
+		for ( int i = 0; i < qaa_glyphs::BUTTON_COUNT; i++ ) {
+			if ( !known || d[i] != published[i] ) {
+				SetString( movie, std::string( "_global.fnqaa_" ) + qaa_glyphs::ButtonLabel( i ), d[i] );
+			}
+		}
+	}
+	if ( qaa_uiTrace && qaa_uiTrace->integer > 0 ) {
+		std::string all;
+		for ( int i = 0; i < qaa_glyphs::BUTTON_COUNT; i++ ) {
+			all += std::string( i ? " " : "" ) + qaa_glyphs::ButtonLabel( i ) + "=\"" + d[i] + "\"";
+		}
+		Com_Printf( "QAA ui: button glyphs for %d movies: %s\n", static_cast<int>( movies.size() ), all.c_str() );
+	}
+	publishedMovies = movies;
+	for ( int i = 0; i < qaa_glyphs::BUTTON_COUNT; i++ ) {
+		published[i] = d[i];
+	}
+}
+
+void NoteKey( int key ) {
+	if ( key == K_CONSOLE ) {
+		return;
+	}
+	QAA_UI_InputUsed( IsPadKey( key ) ? QAA_INPUT_PAD : IsMouseKey( key ) ? QAA_INPUT_MOUSE : QAA_INPUT_KEYBOARD, 1 << 20 );
+}
+}
+
 /* qaa_uiGet <path>: a variable of the movie that takes the input, as
  * GetVariable resolves the path (no getters: the current scene is
  * _global.sceneManager.movies.<n - 1>.scene). For working on the menus. */
@@ -3053,6 +3391,10 @@ bool QAA_UI_Init( void ) {
 	}
 	// the server browser flag (0x8217B6C0), which the menus set and clear
 	Cvar_Get( "ui_inServerBrowser", "0", 0 );
+	glyphs::qaa_inputGlyphs = Cvar_Get( "qaa_inputGlyphs", "auto", CVAR_ARCHIVE );
+	Cvar_SetDescription( glyphs::qaa_inputGlyphs, "The button prompts' glyphs: \"auto\" follows the device in use "
+		"(keyboard, mouse or pad), \"retail\" always shows the Xbox pad's, \"keyboard\" or \"mouse\" theirs, and a "
+		"pad type (\"xboxone\", \"ps4\", \"ps5\", \"switchpro\") that pad's." );
 	Cmd_AddCommand( "qaa_uiDump", UI_Dump_f );
 	Cmd_AddCommand( "qaa_uiTestPointer", UI_TestPointer_f );
 	Cmd_AddCommand( "qaa_uiGet", UI_Get_f );
@@ -3095,6 +3437,22 @@ bool QAA_UI_Init( void ) {
 void QAA_UI_Shutdown( void ) {
 	uiReady = false;
 	QAA_SV_GameUiTrap = nullptr;
+}
+
+void QAA_UI_InputUsed( int device, int amount ) {
+	if ( device == QAA_INPUT_MOUSE ) {
+		// a nudged mouse does not take the prompts from the keyboard or pad
+		glyphs::mouseTravel = std::min( glyphs::mouseTravel + std::abs( amount ), 1 << 20 );
+		if ( glyphs::mouseTravel < 24 ) {
+			return;
+		}
+	} else {
+		glyphs::mouseTravel = 0;
+	}
+	if ( device == QAA_INPUT_PAD && std::abs( amount ) < 12000 ) {
+		return;	// a stick at rest
+	}
+	glyphs::device = device;
 }
 
 bool QAA_UI_Active( void ) {
@@ -3321,6 +3679,7 @@ void QAA_UI_Frame( void ) {
 	while ( pending >= 1.0 ) {
 		pending -= 1.0;
 		int64_t stepStart = uiprof::Now();
+		glyphs::Publish();	// QAA: PC deviation, the button prompts' glyphs
 		RunPointerEvents();	// before this iteration's input and Advance
 		uiprof::Add( uiprof::POINTER, stepStart );
 		stepStart = uiprof::Now();
@@ -3436,6 +3795,9 @@ void QAA_UI_Draw( void ) {
  * keys (PC deviation: the Xbox has no console).
  */
 bool QAA_UI_KeyEvent( int key, bool down, unsigned time ) {
+	if ( down ) {
+		glyphs::NoteKey( key );
+	}
 	if ( QAA_UI_Active() && MouseKeyBit( key ) ) {
 		return MouseKeyEvent( key, down );
 	}

@@ -678,6 +678,8 @@ CL_MouseEvent
 =================
 */
 void CL_MouseEvent( int dx, int dy /*, int time*/ ) {
+	// QAA: PC deviation, the button prompts follow the device in use
+	QAA_UI_InputUsed( QAA_INPUT_MOUSE, std::abs( dx ) + std::abs( dy ) );
 	if ( Key_GetCatcher() & KEYCATCH_CONSOLE ) {
 		Con_MouseEvent( dx, dy );
 	} else if ( Key_GetCatcher() & ( KEYCATCH_UI | KEYCATCH_CGAME ) ) {
@@ -706,6 +708,13 @@ before queueing this event.
 =================
 */
 void CL_MouseAbsoluteEvent( int x, int y ) {
+	// QAA: PC deviation, the button prompts follow the device in use
+	static int lastX = -1, lastY = -1;
+	if ( lastX >= 0 ) {
+		QAA_UI_InputUsed( QAA_INPUT_MOUSE, std::abs( x - lastX ) + std::abs( y - lastY ) );
+	}
+	lastX = x;
+	lastY = y;
 	if ( Key_GetCatcher() & KEYCATCH_CONSOLE ) {
 		Con_SetMousePos( x, y );
 	} else if ( QAA_UI_WantsPointer() ) {
@@ -739,6 +748,8 @@ void CL_JoystickEvent( int axis, int value, int time ) {
 	// Every supported producer is ultimately a signed 16-bit device axis
 	// (retail movement producers use the narrower -127..127 subset).
 	cl.joystickAxis[axis] = std::clamp( value, -32768, 32767 );
+	// QAA: PC deviation, the button prompts follow the device in use
+	QAA_UI_InputUsed( QAA_INPUT_PAD, cl.joystickAxis[axis] );
 }
 
 

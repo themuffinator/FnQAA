@@ -326,6 +326,7 @@ client_src = [
   'code/client/cl_scrn.cpp',
   # QAA: QAA's Scaleform front end, recompiled from default.xex (M6).
   'code/client/cl_qaa_ui.cpp',
+  'code/client/cl_qaa_ui_glyphs.cpp',
   'code/client/cl_qaa_ui_raster.cpp',
   'code/client/audio/snd_main.cpp',
   'code/client/audio/legacy/snd_adpcm.cpp',
@@ -1053,6 +1054,14 @@ qaa_ui_raster_tests = executable('fnqaa_qaa_ui_raster_tests',
   dependencies: thread_dep,
 )
 test('fnqaa_qaa_ui_raster', qaa_ui_raster_tests)
+
+# QAA: the front end's button-prompt glyphs (PC deviation)
+qaa_ui_glyphs_tests = executable('fnqaa_qaa_ui_glyphs_tests',
+  ['tests/qaa_ui_glyphs_tests.cpp', 'code/client/cl_qaa_ui_glyphs.cpp'],
+  include_directories: include_directories('code/client'),
+  cpp_args: common_cpp_args,
+)
+test('fnqaa_qaa_ui_glyphs', qaa_ui_glyphs_tests)
 
 ql_font_text_tests = executable('fnqaa_ql_font_text_tests',
   'tests/ql_font_text_tests.cpp',

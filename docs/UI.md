@@ -20,6 +20,7 @@ retail behaviour or data), **code** (read from the disassembly) or
 | Recompiled SFUI + GFx | `qaa_ui` guest module: `tools/recomp/build.py --modules ui`, configured by `data/recomp/ui.json` ([RECOMP.md](RECOMP.md#subset-modules)) |
 | Host side | `code/client/cl_qaa_ui.cpp` (`QAA_UI_*`, C linkage, `cl_qaa_ui.h`) |
 | Rasteriser and image decoders | `code/client/cl_qaa_ui_raster.cpp` (no engine dependencies; `tests/qaa_ui_raster_tests.cpp`) |
+| Button prompts for the device in use | `code/client/cl_qaa_ui_glyphs.cpp` (the movie rewrite and descriptors, no engine dependencies; `tests/qaa_ui_glyphs_tests.cpp`) and `cl_qaa_ui.cpp` (`glyphs`); [Button prompts](#button-prompts) |
 | Guest runtime additions | `code/guest`: host hooks for non-recompiled functions and unimplemented imports, register-level guest calls, stepping a guest thread |
 | Client wiring | `cl_main.cpp` (start-up in `CL_InitUI`, frame), `cl_scrn.cpp` (draw), `cl_keys.cpp` (keys), `cl_cgame.cpp` (load and first-snapshot events), `cl_qaa_cgame.inc` (cgame traps 116-140), `sv_qaa_game.inc` (game traps 48, 49, 65, 69) |
 
@@ -279,6 +280,86 @@ starts the match without the lobby, [PC deviations](#pc-deviations))
 schemes bind Start to it, and the engine takes Start for the in-game menu
 first.
 
+## Button prompts
+
+PC deviation. Retail's button prompts ("A Select", "B Back") always show
+the Xbox pad. FnQAA shows the device in use: keyboard keys, mouse buttons,
+or the pad's own buttons (PlayStation, Nintendo), in retail's style.
+
+**code** Every prompt is a `buttonHelp` (caption on the right) or
+`buttonHelp_right` (caption on the left) clip imported from
+`ui/library.gfx`. Each has one frame per pad button, labelled `a`, `b`,
+`x`, `y`, `rt`, `lt`, `rb`, `lb`, `back` and `start`. A frame shows a solid
+23-pixel disc with a light grey Ginza letter (A green, B red, X blue, Y
+yellow) or a light grey shoulder, trigger or Back/Start shape with black
+text or arrows. The caption is a text field named `text`. The movies pick
+the frame with `gotoAndStop("<button>")` and set `text.text` (34 movies use
+them; the HUD for Respawn now and Show Scoreboard). The font in
+`library.gfx` holds no glyphs; "Ginza Heavy" comes from the font library,
+so any ASCII label renders in the prompts' face.
+
+SFUI reads its movies through the menu syscall `UIT_FS_FOPENFILE` and the
+`FS_Read` hook. The host serves `ui/library.gfx` from memory, rewritten
+(`OpenMemoryFile`, `code/client/cl_qaa_ui_glyphs.cpp`). The file on disk
+is never changed, and the rewrite stores nothing from the retail data: it
+works from the movie's own definitions and adds geometry generated in code.
+
+- Each prompt clip keeps its id, frames, labels and caption. Its glyph
+  (every placement but the caption's) moves into a child clip with the
+  same frames, `fnqaaPad`. Beside it, `fnqaaAlt` holds one child clip per
+  new glyph kind:
+  - a key cap: retail's grey with a black label, sized to the label;
+  - a neutral disc with a letter (Nintendo's face buttons);
+  - PlayStation's cross, circle, square and triangle on discs;
+  - retail's own shoulder and trigger shapes with another label (L1, ZR);
+  - a mouse with its left, right or middle button marked.
+- A script in every frame installs `this.fnqaaTick` as `onEnterFrame`.
+  It reads the descriptor for the clip's button, `_global.fnqaa_<button>`,
+  and shows retail's glyph when that is empty, or else the one glyph kind
+  it names (`_visible`; the children are placed once, as GFx keeps clips
+  the script moved when a timeline jumps back). The descriptors are `""`,
+  `key:<label>`, `disc:<letter>`, `cross`, `circle`, `square`, `triangle`,
+  `lb:<label>`, `rb:`, `lt:`, `rt:`, `mouse1`, `mouse2` and `mouse3`.
+- A key cap's right edge stays where retail's disc ends. On a
+  `buttonHelp_right` prompt, the caption moves left by the width the cap
+  adds, so message boxes and the Campaign screen keep their margins.
+- `hud.gfx` draws its own green "A" beside the Respawn now prompt (retail
+  reads "A RT Respawn now"; either button respawns). Each piece of that
+  art moves into a clip of its own at its depth (`fnqaaUnder0..`), with a
+  second prompt over it, `fnqaaUnderA`, turned to its button. Retail's art
+  shows with retail's glyphs; a pad's A glyph shows with a pad's; neither
+  shows with a key cap or a mouse, where RT shows A's key instead.
+
+The client publishes the ten descriptors to every movie
+(`SetVariable`, movie vtable +0x2C, 0x8265C548) when they change. The
+device is the one last used: a key, a mouse button or 24 pixels of mouse
+motion, or a pad button or stick past 12000. Before any input it is the
+pad if one is open, else the keyboard. The SDL layer publishes the pad's
+type and face labels as `in_gamepadType` (SDL's type string) and
+`in_gamepadFaces` (south, east, west, north: `ABXY`, or `COST` for cross,
+circle, square, triangle). An Xbox layout or an unknown pad keeps retail's
+glyphs.
+
+- **Menus.** SFUI's keys are fixed (its engine-key table, 0x827EBBC8):
+  Enter is A, Escape is B and Back (FgScene goes back on either), X and Y
+  are themselves, keypad 7 and 9 the triggers, keypad 4 and 6 the bumpers,
+  and keypad Enter Start. On Match Results, Escape is Start too. With the
+  mouse in use, A is the left button and B the right.
+- **In a game**, with no menu holding the keys, a prompt shows the
+  keyboard or mouse key bound to the pad button's action. A leading `+` is
+  ignored, so Back's `scores` finds Tab's `+scores`. Start shows Escape,
+  which opens the in-game menu.
+- **Dead, the HUD alone holding the keys.** Its scene (`onUnhandledKey`)
+  takes RT or A to respawn, Back to toggle the scoreboard and Start for
+  the in-game menu. RT shows A's key there (Enter, or the left button,
+  which presses A).
+
+`qaa_inputGlyphs` (archived) chooses: `auto` (the device in use),
+`retail` (always the Xbox pad), `keyboard`, `mouse`, or a pad type
+(`xboxone`, `ps4`, `ps5`, `switchpro`) to show that pad's buttons. If the
+rewrite refuses a movie, the client prints why once and serves it
+unchanged.
+
 ## The renderer back end
 
 **code** GFx 2.x's `GRenderer` (SFUI's, vtable 0x820CB800) records commands
@@ -404,6 +485,7 @@ the bare name).
 | A game can only start from the menus, after the title | a game can also start from the command line (`+map`, `+devmap`) while the start-up movies play. The first snapshot's HUD request then finds no scene manager, and the title would load over the game. When the front end reaches the title (`setGameState(2)`, 0x82C01C48) with a game running, the HUD is requested again, and the title's music is not started over the game's | `PollGameStartedBeforeTitle`, `H_S_StartBackgroundTrack` |
 | Update and render overlap on two threads | one thread; the iteration the render lets go runs as a step | `QAA_UI_Frame`, `RenderMovies` |
 | GPU replay | software rasteriser | |
+| Button prompts show the Xbox pad's buttons | they show the device in use: keyboard keys, mouse buttons, or a PlayStation or Nintendo pad's buttons, in retail's style ([Button prompts](#button-prompts)) | `PatchMovie`, `glyphs::Publish`, `qaa_inputGlyphs` |
 | No mouse | the pointer selects, A on a click, B on the right button, the wheel as up and down; sliders take the pointer's place on the track ([the mouse](#frames-input-and-events)) | `RunPointerEvents`, `Key_GetPointerCatcher` |
 | The pad is the only bindable device; the front end binds it under JOY1..JOY10, MOUSE1/2 and the arrows, and its `unbindall` clears it | the front end's commands take the pad's PC key names, and its `unbindall` clears the pad's buttons only ([the menus' binds](#cvars-binds-and-commands-the-menus-use)) | `H_Cbuf_AddText`, `QAA_RewriteFrontEndCommands` |
 | `default.cfg` binds the pad only; there is no keyboard or mouse | after `default.cfg` the client runs FnQAA's `fnqaa.cfg` from `FnQAA-pkg.fnz` beside it (`pkg/baseq3/fnqaa.cfg`): Quake Live's keyboard and mouse binds and the move stick's. Saved configs run after both | `Cmd_Exec_f` |
@@ -453,6 +535,8 @@ Every run is headless (`com_headless 2`, no sound, no input grab).
   presented, `qaa_uiDump` only the canvas.
 - `qaa_country <cc>`: the region the start-up movies see (`us` shows the
   ESRB screen).
+- `qaa_inputGlyphs keyboard|mouse|ps5|switchpro|retail`: the button
+  prompts for a device; headless runs have no pad.
 
 **observed** at 1600×1024, in order:
 
@@ -518,3 +602,9 @@ synthetic data. It needs no retail files.
   (`fnqaa_input_compat`); headless runs have no pad.
 - The engine's own feeders (traps 0x6F and 0x70: the Live lists) answer
   nothing.
+- Button prompts: the Campaign screen's Difficulty LB and RB, and other
+  pad art drawn by a movie itself rather than by the prompt clips, keep
+  the Xbox pad's look. The menus' triggers and bumpers are keypad keys, as
+  SFUI maps them, which a keyboard without a keypad lacks. The PlayStation
+  and Nintendo glyphs were checked by forcing `qaa_inputGlyphs`
+  (**observed** in headless runs); detecting a real pad's type is SDL's.

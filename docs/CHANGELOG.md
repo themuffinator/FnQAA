@@ -17,7 +17,11 @@ cycle (`python scripts/changelog.py clear-unreleased`).
 ## [Unreleased]
 
 ### Highlights
-- _None yet._
+- The menus' and HUD's button prompts now show the device you are using:
+  keyboard keys, mouse buttons, or a PlayStation or Nintendo pad's own
+  buttons, drawn in the game's style; an Xbox pad keeps the original look.
+  In a game they show your own key bindings, and `qaa_inputGlyphs` can fix
+  them to one device (`retail` for the original Xbox prompts).
 
 ### Compatibility
 - _None yet._

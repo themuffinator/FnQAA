@@ -62,6 +62,13 @@ bool QAA_UI_WantsPointer( void );
 /* The pointer's position in renderer pixels, while the front end owns it. */
 void QAA_UI_PointerMove( int x, int y );
 
+/* PC deviation: the input device in use, for the button prompts' glyphs
+ * (cl_qaa_ui_glyphs.h). Keys report themselves through QAA_UI_KeyEvent;
+ * mouse motion (amount: pixels moved) and the pad's sticks (amount: the
+ * axis value) report here, and small amounts are ignored as noise. */
+enum { QAA_INPUT_KEYBOARD, QAA_INPUT_MOUSE, QAA_INPUT_PAD };
+void QAA_UI_InputUsed( int device, int amount );
+
 /* cgame traps that feed the front end (docs/ABI.md, cgame 116..140), with
  * their guest-address arguments. Returns the trap's result. */
 intptr_t QAA_UI_CgameTrap( int trap, const int32_t *args );

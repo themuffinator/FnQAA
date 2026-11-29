@@ -1091,12 +1091,48 @@ static joystickState_t stick_state;
 
 static void IN_UpdatePadRumble( void );	// QAA
 
+/*
+QAA: PC deviation. The open pad's type and face-button labels, for the
+front end's button prompts (cl_qaa_ui_glyphs.h): in_gamepadType is SDL's
+type string ("xboxone", "ps5", "switchpro", ... or empty without a pad)
+and in_gamepadFaces the labels of the south, east, west and north buttons
+(A B X Y, or C O S T for cross, circle, square and triangle).
+*/
+static void IN_PublishGamepadStyle( void )
+{
+	const char *type = "";
+	char faces[5] = "ABXY";
+
+	if ( gamepad ) {
+		const char *name = SDL_GetGamepadStringForType( SDL_GetGamepadType( gamepad ) );
+		type = name ? name : "standard";
+		for ( int i = 0; i < 4; i++ ) {
+			switch ( SDL_GetGamepadButtonLabel( gamepad, static_cast<SDL_GamepadButton>( SDL_GAMEPAD_BUTTON_SOUTH + i ) ) ) {
+			case SDL_GAMEPAD_BUTTON_LABEL_A: faces[i] = 'A'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_B: faces[i] = 'B'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_X: faces[i] = 'X'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_Y: faces[i] = 'Y'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_CROSS: faces[i] = 'C'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: faces[i] = 'O'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: faces[i] = 'S'; break;
+			case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: faces[i] = 'T'; break;
+			default: faces[i] = "ABXY"[i]; break;
+			}
+		}
+	}
+	Cvar_Get( "in_gamepadType", "", CVAR_ROM );
+	Cvar_Get( "in_gamepadFaces", "ABXY", CVAR_ROM );
+	Cvar_Set( "in_gamepadType", type );
+	Cvar_Set( "in_gamepadFaces", faces );
+}
+
 static void IN_CloseJoystickHandles( void )
 {
 	if ( gamepad )
 	{
 		SDL_CloseGamepad( gamepad );
 		gamepad = NULL;
+		IN_PublishGamepadStyle();	// QAA
 	}
 
 	if ( stick )
@@ -1218,6 +1254,7 @@ static void IN_InitJoystick( void )
 
 	if (SDL_IsGamepad(stickInstance))
 		gamepad = SDL_OpenGamepad(stickInstance);
+	IN_PublishGamepadStyle();	// QAA
 
 	Com_DPrintf( "Joystick %d opened\n", in_joystickNo->integer );
 	Com_DPrintf( "Name:       %s\n", SDL_GetJoystickNameForID(stickInstance) ? SDL_GetJoystickNameForID(stickInstance) : "Unknown joystick" );
