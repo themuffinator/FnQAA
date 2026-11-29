@@ -3,6 +3,8 @@
 Run **Quake Arena Arcade** (Xbox Live Arcade, 2010) natively on the PC, from
 your own unmodified copy of the game.
 
+![Quake Arena Arcade's title screen, running in FnQAA at 2560x1440](docs/screenshots/title.jpg)
+
 FnQAA uses the [FnQL](https://github.com/themuffinator/FnQL) engine. QAA's
 own game code, its `qagameXe.dll` and `cgameXe.dll` modules, and its
 Scaleform front end in `default.xex` are statically recompiled from your
@@ -18,9 +20,21 @@ or game code is included in this repository.
 > Xbox Live features and profile saves are not there yet. See
 > [the plan](docs/PLAN.md).
 
+## Screenshots
+
+Captured from FnQAA at 2560x1440 with the GLx renderer: QAA's own maps,
+bots, HUD and menus, recompiled from the retail package.
+
+| | |
+|---|---|
+| ![A railgun shot across Cliffside (qaadm02)](docs/screenshots/qaadm02-railgun.jpg) | ![A rocket frag on the stairs of Intrusion (qaadm15)](docs/screenshots/qaadm15-frag.jpg) |
+| ![A firefight on the platforms of Roid Rage (qaadm07)](docs/screenshots/qaadm07-space.jpg) | ![The Match Results screen with its player awards](docs/screenshots/match-results.jpg) |
+
+More in [docs/screenshots](docs/screenshots/).
+
 ## Install
 
-1. Download a [release](https://github.com/themuffinator/openQAA/releases)
+1. Download a [release](https://github.com/themuffinator/FnQAA/releases)
    for Windows or Linux and extract it.
 2. Put your copy of the game in that folder, as you have it. Any of these
    works:
