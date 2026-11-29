@@ -200,16 +200,23 @@ jobs:
 
       # Xvfb and Mesa (llvmpipe) give the windowless client an X display and
       # a software OpenGL context; it never maps a window. libopenal1 lets the
-      # audio loopback test run (a loopback device, no audio hardware).
+      # audio loopback test run (a loopback device, no audio hardware). The
+      # X11 backend includes the ALSA, DGA, XRandR, XRender and XF86VidMode
+      # headers (code/unix/linux_snd.cpp, x11_*.cpp).
       - name: Install build dependencies
         run: |
           sudo apt-get -qq -o Acquire::Retries=3 update
           sudo apt-get install -y --no-install-recommends \
             binutils \
+            libasound2-dev \
             libgl-dev \
             libgl1-mesa-dri \
             libopenal1 \
             libx11-dev \
+            libxrandr-dev \
+            libxrender-dev \
+            libxxf86dga-dev \
+            libxxf86vm-dev \
             mesa-common-dev \
             pkg-config \
             xauth \
