@@ -36,7 +36,7 @@ cycle (`python scripts/changelog.py clear-unreleased`).
 - _None yet._
 
 ### Fixes
-- _None yet._
+- Fixed Campaign and single-player matches stalling in first-person view after the end-of-match camera spin when running above 60 FPS: Match Results now opens reliably, the intermission camera orbits at the original 60 deg/s speed instead of scaling with PC framerate, and dismissing Match Results in Campaign now proceeds to the Course Results screen and restores local game settings.
 
 ### Documentation and Tooling
 - _None yet._

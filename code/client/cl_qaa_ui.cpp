@@ -130,6 +130,7 @@ constexpr uint32_t S_STARTBACKGROUNDTRACK = 0x82173470;
 constexpr uint32_t S_REGISTERSOUND = 0x82173DC0;
 constexpr uint32_t QNET_JOIN_WAIT = 0x82175A28;		// "Joining server", then the session thread
 constexpr uint32_t QNET_LEAVE_GAME = 0x821783D0;	// flags the session to end, as FgApi.exitGame
+constexpr uint32_t BACKUP_LOCAL_SETTINGS = 0x82178688;	// FgApi.backupLocalPlayerSettings (0x82190D58)
 constexpr uint32_t LANGUAGE_CODE = 0x82184DA8;
 constexpr uint32_t COUNTRY_CODE = 0x82184E58;
 constexpr uint32_t SYS_MILLISECONDS = 0x82185850;
@@ -156,6 +157,7 @@ qaa_module *uiModule;
 bool uiReady;
 bool uiFailed;
 uint32_t sfui;			// the SFUI object
+bool hudForceScoresPending;	// cgame's 1-frame forceScores pulse, latched until SFUI steps
 
 const qaaGuestApi_t &Api() {
 	return QAA_Host_Api();
@@ -861,18 +863,64 @@ void PollConfigOperation() {
 
 /* Leaving a game. FgApi.exitGame (0x82190D98) only flags the session
  * (bit 3 at +0x1FC of the session block at *0x82C01C04; bit 4 for Live
- * games) and signals it; retail's session manager (0x82176370) then ends
- * it (0x82177AB0): the client disconnects and the server stops, the menus
- * go back to the main menu's stack (0x821779E0) and the client state is
- * reset for them (0x821771F0). PC deviation: there are no Xbox Live
- * sessions, so the flag is polled here and the session end is FnQL's
- * disconnect; retail's course-results variant of the stack path (a
- * finished single-player course) is not taken. */
+ * games) and signals it; FSCommand "dismissPostGame" (0x821919FC) sets the
+ * session's post-game event (+0x60) before calling 0x821783D0. Retail's
+ * session manager (0x82176370) then ends it (0x82177AB0): the client
+ * disconnects and the server stops, the menus go back to the main menu's
+ * stack (0x821779E0, taking the course-results path in Campaign when +0x60
+ * is set and restoring the backed-up local cvars through 0x82178890), and
+ * the client state and +0x60 event are reset (0x821771F0). PC deviation:
+ * there are no Xbox Live sessions, so the flag is polled here and the
+ * session end is FnQL's disconnect. */
 namespace session {
+constexpr uint32_t POSTGAME_EVENT = 0x60;	// manual-reset event set by dismissPostGame (0x821919FC)
 constexpr uint32_t FLAGS = 0x1FC, END = 0x08, END_LIVE = 0x10;
 constexpr uint32_t GAME_MODE = 0x82C01C44, MODE_ARENA = 2;
 constexpr uint32_t QUEUE_INVOKE_MAIN = 0x8218E8A8, S_GOTO_STACK_PATH = 0x820D1824, S_S_S = 0x820BAD3C;
+constexpr uint32_t S_COURSE_RESULTS_STACK = 0x820CF71C;	// "singleplayerselect,arena,courseresults"
 constexpr uint32_t S_ARENA_STACK = 0x820CF744, S_SINGLEPLAYER_STACK = 0x820CF760, S_MAINMENU = 0x820D15C4;
+
+struct LocalSettingPair {
+	const char *cvar;
+	const char *backup;
+};
+
+// QAA: retail 0x82178688 (backup) and 0x82178890 (restore), saved before a
+// Campaign course overrides local settings and restored when the course ends.
+constexpr LocalSettingPair LOCAL_SETTINGS[] = {
+	{ "ui_currentMap", "ui_currentMapBackup" },
+	{ "ui_gametype", "ui_gameTypeBackup" },
+	{ "ui_privateSlots", "ui_privateSlotsBackup" },
+	{ "ui_minBotPlayers", "ui_minBotPlayersBackup" },
+	{ "capturelimit", "ui_captureLimitBackup" },
+	{ "fraglimit", "ui_fragLimitBackup" },
+	{ "timelimit", "ui_timeLimitBackup" },
+	{ "ui_maxclients", "ui_maxclientsBackup" },
+	{ "g_spSkill", "ui_spSkillBackup" },
+	{ "g_weaponStay", "ui_weaponStayBackup" },
+};
+}
+
+void H_BackupLocalSettings( void *, qaa_hook_call * ) {
+	if ( Cvar_Get( "ui_localSettingsBackedUp", "", 0 )->integer != 0 ) {
+		return;
+	}
+	for ( const session::LocalSettingPair &p : session::LOCAL_SETTINGS ) {
+		const cvar_t *v = Cvar_Get( p.cvar, "", 0 );
+		Cvar_Set2( p.backup, v->string, qtrue );
+	}
+	Cvar_Set2( "ui_localSettingsBackedUp", "1", qtrue );
+}
+
+void RestoreLocalSettings() {
+	if ( Cvar_Get( "ui_localSettingsBackedUp", "", 0 )->integer == 0 ) {
+		return;
+	}
+	for ( const session::LocalSettingPair &p : session::LOCAL_SETTINGS ) {
+		const cvar_t *v = Cvar_Get( p.backup, "", 0 );
+		Cvar_Set2( p.cvar, v->string, qtrue );
+	}
+	Cvar_Set2( "ui_localSettingsBackedUp", "0", qtrue );
 }
 
 void SyncKeyCatchers();
@@ -887,10 +935,24 @@ void PollSessionEnd() {
 		return;
 	}
 	QAA_StoreU32( block + session::FLAGS, flags & ~( session::END | session::END_LIVE ) );
+	hudForceScoresPending = false;
+	bool postgameDismissed = false;
+	if ( const uint32_t ev = QAA_LoadU32( block + session::POSTGAME_EVENT ) ) {
+		uint64_t wait = 0;
+		if ( UiCall( addr::WAIT_FOR_OBJECT, { ev, 0 }, &wait ) && static_cast<uint32_t>( wait ) == 0 ) {
+			postgameDismissed = true;
+		}
+		UiCall( addr::RESET_EVENT, { ev } );
+	}
 	Cbuf_ExecuteText( EXEC_APPEND, "disconnect\n" );
-	const uint32_t stack = QAA_LoadU32( session::GAME_MODE ) == session::MODE_ARENA
-		? session::S_ARENA_STACK : session::S_SINGLEPLAYER_STACK;
+	const bool arena = QAA_LoadU32( session::GAME_MODE ) == session::MODE_ARENA;
+	const uint32_t stack = arena
+		? ( postgameDismissed ? session::S_COURSE_RESULTS_STACK : session::S_ARENA_STACK )
+		: session::S_SINGLEPLAYER_STACK;
 	UiCall( session::QUEUE_INVOKE_MAIN, { session::S_GOTO_STACK_PATH, session::S_S_S, stack, session::S_MAINMENU } );
+	if ( arena ) {
+		RestoreLocalSettings();
+	}
 	Cvar_Set( "cl_paused", "0" );
 	Key_SetCatcher( Key_GetCatcher() | KEYCATCH_UI );
 	SyncKeyCatchers();
@@ -2205,6 +2267,7 @@ const HookEntry hookTable[] = {
 	{ hook::S_REGISTERSOUND, H_S_RegisterSound },
 	{ hook::QNET_JOIN_WAIT, H_QnetJoinWait },
 	{ hook::QNET_LEAVE_GAME, H_QnetLeaveGame },
+	{ hook::BACKUP_LOCAL_SETTINGS, H_BackupLocalSettings },
 	{ hook::LANGUAGE_CODE, H_LanguageCode },
 	{ hook::COUNTRY_CODE, H_CountryCode },
 	{ hook::SYS_MILLISECONDS, H_Sys_Milliseconds },
@@ -2346,12 +2409,22 @@ void PublishProfile() {
 }
 
 /* Engine objects SFUI polls that have no meaning without Xbox Live: zeroed
- * blocks, so the polls find "nothing pending". */
+ * blocks, so the polls find "nothing pending". The session block holds a
+ * manual-reset event at +0x60 that dismissPostGame (0x821919FC) sets so
+ * PollSessionEnd can tell a finished Campaign course from an aborted one. */
 void PublishEngineObjects() {
 	const uint32_t blocks[] = { addr::LIVE_STATE_PTR, addr::PROFILE_PTR, addr::UI_DC_PTR };
 	for ( uint32_t p : blocks ) {
 		if ( !QAA_LoadU32( p ) ) {
 			QAA_StoreU32( p, GCalloc( 0x10000 ) );
+		}
+	}
+	if ( const uint32_t block = QAA_LoadU32( addr::LIVE_STATE_PTR ) ) {
+		if ( !QAA_LoadU32( block + session::POSTGAME_EVENT ) ) {
+			uint64_t handle = 0;
+			if ( UiCall( addr::CREATE_EVENT, { 0, 1, 0, 0 }, &handle ) && handle ) {
+				QAA_StoreU32( block + session::POSTGAME_EVENT, static_cast<uint32_t>( handle ) );
+			}
 		}
 	}
 }
@@ -3332,8 +3405,11 @@ bool RenderMovies() {
 	if ( UiCall( addr::WAIT_FOR_OBJECT, { release, 0 }, &set ) && static_cast<uint32_t>( set ) == 0 ) {
 		UiCall( addr::RESET_EVENT, { release } );
 		const bool stalled = updateStalled;
-		updateStalled = Api().qaa_guest_step_thread( Guest(), thread, frame, 5000 ) != QAA_OK;
-		if ( updateStalled && !stalled ) {
+		const int stepped = Api().qaa_guest_step_thread( Guest(), thread, frame, 5000 );
+		updateStalled = stepped != QAA_OK;
+		if ( stepped == QAA_OK ) {
+			hudForceScoresPending = false;
+		} else if ( !stalled ) {
 			Com_Printf( S_COLOR_YELLOW "QAA ui: the update thread did not finish the frame the render began (%s)\n",
 				Api().qaa_guest_last_error( Guest() ) );
 		}
@@ -3436,6 +3512,7 @@ bool QAA_UI_Init( void ) {
 
 void QAA_UI_Shutdown( void ) {
 	uiReady = false;
+	hudForceScoresPending = false;
 	QAA_SV_GameUiTrap = nullptr;
 }
 
@@ -3673,7 +3750,7 @@ void QAA_UI_Frame( void ) {
 	if ( pending > 4.0 ) {
 		pending = 4.0;
 	}
-	if ( qaa_uiTestFrames->integer > 0 && pending < 1.0 ) {
+	if ( qaa_uiTestFrames->integer > 0 && pending < 1.0 && !Cvar_VariableIntegerValue( "qaa_uiTestRealTime" ) ) {
 		pending = 1.0;	// headless tests step every frame
 	}
 	while ( pending >= 1.0 ) {
@@ -3692,6 +3769,7 @@ void QAA_UI_Frame( void ) {
 				Api().qaa_guest_last_error( Guest() ) );
 			break;
 		}
+		hudForceScoresPending = false;
 		updatesPending = true;
 	}
 }
@@ -3884,6 +3962,7 @@ constexpr uint32_t SCOREBOARD_A = 0x82CEAB00;		// 0x6B80 (cgame 121)
 constexpr uint32_t SCOREBOARD_B = 0x82CF5E20;		// 0x480
 constexpr uint32_t SCOREBOARD_N1 = 0x82CF3190, SCOREBOARD_N2 = 0x82CF8570;
 constexpr uint32_t SFUI_HUDDATA = 0x361EDC, SFUI_HUDDATA_COPY = 0x361FE4;	// +: 0x108 bytes each
+constexpr uint32_t HUDDATA_FORCE_SCORES = 0x60;		// hudData[24] = FgHud.forceScores (cgame 0x86016A68)
 constexpr uint32_t SFUI_UIVALUES = 0x361EC8;		// +: _global.uiValues
 }
 
@@ -3895,6 +3974,12 @@ void QAA_UI_ClientLoadComplete( void ) {
 
 void QAA_UI_EnterGame( void ) {
 	if ( QAA_UI_Active() ) {
+		hudForceScoresPending = false;
+		if ( const uint32_t block = QAA_LoadU32( addr::LIVE_STATE_PTR ) ) {
+			if ( const uint32_t ev = QAA_LoadU32( block + session::POSTGAME_EVENT ) ) {
+				UiCall( addr::RESET_EVENT, { ev } );
+			}
+		}
 		// menu id 4: the "hud" entry of SFUI's movie table (filled at 0x8218E048)
 		UiCall( cgui::QUEUE_INVOKE, { 4, cgui::S_GOTO_SCENE, cgui::S_S, cgui::MOVIE_NAMES + 4 * 0x40 } );
 	}
@@ -3931,6 +4016,19 @@ intptr_t QAA_UI_CgameTrap( int trap, const int32_t *a ) {
 		if ( a[0] ) {
 			copy( sfui + cgui::SFUI_HUDDATA, static_cast<uint32_t>( a[0] ), 0x108 );
 			copy( sfui + cgui::SFUI_HUDDATA_COPY, static_cast<uint32_t>( a[0] ), 0x108 );
+			// QAA: PC deviation (PC client frames outrun SFUI's 60 Hz update
+			// thread). cgame sets hudData[24] (FgHud.forceScores, 0x86016A68)
+			// for one client frame after the intermission spin, while
+			// SET_GLOBAL_ARRAY queues only the pointer to SFUI_HUDDATA. Keep
+			// forceScores latched until the update thread steps and reads it,
+			// so subsequent >60 fps frames cannot overwrite it with 0 before
+			// hud.gfx transitions to postgame.
+			if ( QAA_LoadU32( sfui + cgui::SFUI_HUDDATA + cgui::HUDDATA_FORCE_SCORES ) != 0 ) {
+				hudForceScoresPending = true;
+			} else if ( hudForceScoresPending ) {
+				QAA_StoreU32( sfui + cgui::SFUI_HUDDATA + cgui::HUDDATA_FORCE_SCORES, 1 );
+				QAA_StoreU32( sfui + cgui::SFUI_HUDDATA_COPY + cgui::HUDDATA_FORCE_SCORES, 1 );
+			}
 			UiCall( cgui::SET_GLOBAL_ARRAY, { sfui, 1, cgui::S_HUDDATA, 0x108, sfui + cgui::SFUI_HUDDATA } );
 		}
 		return 0;

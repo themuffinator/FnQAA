@@ -189,6 +189,10 @@ static void QAA_FontInfoToGuest( uint32_t a, const fontInfo_t *font ) {
 static qaa_module *qaaCgame;
 static uint32_t qaaCgameEngineTable;
 static bool qaaCgameWarnedLive;
+static uint32_t qaaCgameOrbitCvar;
+static uint32_t qaaCgameThirdPersonAngleCvar;
+static int32_t qaaCgameLastFrameTime;
+static bool qaaCgameHasLastFrameTime;
 extern byte qaa_scoreboardMailbox[0x24C];
 extern int qaa_scoreboardMailboxSize;
 extern bool qaa_scoreboardMailboxFull;
@@ -225,8 +229,14 @@ static int64_t QAA_CgameSyscall( void *, qaa_module *, const qaa_syscall *call )
 	case 2: return QAA_CG_Forward( CG_MILLISECONDS, {} );
 	case 3: {
 		QAAVmCvar vc( a[0] );
-		Cvar_RegisterLegacy( vc.Host(), QAA_Str( a[1] ), QAA_Str( a[2] ), a[3], cgvm->privateFlag );
+		const char *name = QAA_Str( a[1] );
+		Cvar_RegisterLegacy( vc.Host(), name, QAA_Str( a[2] ), a[3], cgvm->privateFlag );
 		vc.WriteBack();
+		if ( !Q_stricmp( name, "cg_cameraOrbit" ) ) {
+			qaaCgameOrbitCvar = static_cast<uint32_t>( a[0] );
+		} else if ( !Q_stricmp( name, "cg_thirdPersonAngle" ) ) {
+			qaaCgameThirdPersonAngleCvar = static_cast<uint32_t>( a[0] );
+		}
 		return 0;
 	}
 	case 4: {
@@ -700,9 +710,35 @@ static intptr_t QDECL QAA_CgameEntry( int command, ... ) {
 		QAA_Host_VmMain( qaaCgame, QCG_SET_ENGINE_TABLE, table, 1 );
 		return QAA_Host_VmMain( qaaCgame, CG_INIT, args, 3 );
 	}
+	case CG_DRAW_ACTIVE_FRAME: {
+		// QAA: PC deviation. Retail CG_CalcViewValues (cgame 0x860337A4)
+		// adds 1.0 deg to cg_thirdPersonAngle.value on every render frame
+		// while cg_cameraOrbit != 0, assuming the Xbox 360's 60 Hz frame
+		// cadence (60 deg/s). At PC frame rates (com_maxfps 300) the
+		// end-of-match orbit spins several times too fast; scale that
+		// +1.0 deg step to elapsed server time so it keeps 60 deg/s.
+		const int32_t serverTime = args[0];
+		int32_t dt = qaaCgameHasLastFrameTime ? serverTime - qaaCgameLastFrameTime : 0;
+		if ( dt < 0 ) {
+			dt = 0;
+		} else if ( dt > 200 ) {
+			dt = 200;
+		}
+		qaaCgameLastFrameTime = serverTime;
+		qaaCgameHasLastFrameTime = true;
+		const bool trackOrbit = qaaCgameOrbitCvar && qaaCgameThirdPersonAngleCvar;
+		const float angleBefore = trackOrbit ? QAA_LoadF( qaaCgameThirdPersonAngleCvar + 8 ) : 0.0f;
+		const intptr_t r = QAA_Host_VmMain( qaaCgame, command, args, 3 );
+		if ( trackOrbit && QAA_LoadS32( qaaCgameOrbitCvar + 12 ) != 0 ) {
+			const float angleAfter = QAA_LoadF( qaaCgameThirdPersonAngleCvar + 8 );
+			if ( fabsf( ( angleAfter - angleBefore ) - 1.0f ) < 1e-4f ) {
+				QAA_StoreF( qaaCgameThirdPersonAngleCvar + 8, angleBefore + static_cast<float>( dt ) * 0.06f );
+			}
+		}
+		return r;
+	}
 	case CG_SHUTDOWN:
 	case CG_CONSOLE_COMMAND:
-	case CG_DRAW_ACTIVE_FRAME:
 	case CG_CROSSHAIR_PLAYER:
 	case CG_LAST_ATTACKER:
 	case CG_KEY_EVENT:
@@ -723,6 +759,10 @@ static void QAA_CgameDestroy( vm_t * ) {
 	}
 	qaaCgameEngineTable = 0;
 	qaaCgameWarnedLive = false;
+	qaaCgameOrbitCvar = 0;
+	qaaCgameThirdPersonAngleCvar = 0;
+	qaaCgameLastFrameTime = 0;
+	qaaCgameHasLastFrameTime = false;
 }
 
 static vm_t *QAA_CgameCreate( void );
