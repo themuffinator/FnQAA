@@ -48,16 +48,16 @@ More in [docs/screenshots](docs/screenshots/).
 
    Nothing else needs extracting: the engine reads the game's data inside
    the package, in place, and never changes it.
-3. Run `setup.cmd` (Windows) or `./setup.sh` (Linux) once. It finds the
-   game, recompiles its game code on your machine (a few minutes) and
-   installs it in the folder. It checks for the tools it needs first and
-   says how to install any that are missing: Python 3 with `cryptography`,
-   git, CMake, Ninja and clang (LLVM), plus Visual Studio 2022 or its Build
-   Tools with the C++ workload on Windows.
+3. Run `fnqaa-setup.exe` (Windows — double-click it, or drag the XBLA zip
+   onto it) or `./fnqaa-setup` (Linux) once. It finds the game, downloads a
+   portable C++ compiler on first run if needed (Zig, SHA-256 verified and
+   cached; on Linux system `clang++` is used when installed), recompiles the
+   game's modules locally in under a minute and installs them in the folder.
+   No Python, Git, CMake, or Visual Studio installation is required.
 4. Start `fnqaa`.
 
-Run `setup` again after updating FnQAA. To keep the game elsewhere, run
-`setup --package <path>` and start the engine with
+Run `fnqaa-setup` again after updating FnQAA. To keep the game elsewhere,
+run `fnqaa-setup --package <path>` and start the engine with
 `+set fs_qaaPackage <path>`.
 
 ## Build
@@ -123,8 +123,9 @@ package, recompiles the two game modules and the front end (SFUI and GFx in
 libraries under `build/recomp/` (never committed). `<package>` is the STFS
 package, the XBLA zip or a folder of the package's files; without it the
 package is looked for in `ref/` (in a release, in the release folder). It
-builds the LZX helper it decodes with itself. A release's `setup.cmd` and
-`setup.sh` run this same script and copy the libraries next to the engine.
+builds the LZX helper it decodes with itself. Releases instead ship the
+native `fnqaa-setup` tool alongside prebuilt clean-room `qaa_guest_runtime`
+and `XenonRecomp` binaries so players do not need Python or build tools.
 A source build's engine finds them in `build/recomp/` (or set
 `qaa_modulePath`). They are the only game modules it runs: there is no QVM
 interpreter and no loader for other native modules, so without them a map

@@ -102,6 +102,7 @@ endif
 renderer_prefix = 'fnqaa'
 build_client = get_option('build-client')
 build_server = get_option('build-server')
+build_setup = get_option('build-setup')
 # The client is enabled on x86 and x86_64 only. On the Linux aarch64, armv7l,
 # ppc64le and ppc64 targets the gated artifacts are the dedicated server and
 # FnQL-game's modules (FnQL-game milestone M11); a client there has no gate
@@ -146,6 +147,7 @@ endif
 # their name because the client loads RENDERER_PREFIX_<name>_<arch>.
 client_binary_name = 'fnqaa'
 server_binary_name = 'fnqaa-ded'
+setup_binary_name = 'fnqaa-setup'
 
 common_c_args = []
 common_cpp_args = []
@@ -585,6 +587,17 @@ if darwin and build_client
   client_deps += dependency('appleframeworks', modules: 'AppKit')
 endif
 
+setup_deps = [thread_dep]
+setup_zlib_dep = dependency('zlib',
+  required: true,
+  fallback: 'zlib',
+  default_options: quiet_fallback_defaults,
+)
+setup_deps += setup_zlib_dep
+if win32
+  setup_deps += cc.find_library('winhttp', required: true)
+endif
+
 curl_opt = get_option('curl')
 use_curl = false
 # Windows has no system libcurl to resolve at runtime (the engine would look for
@@ -961,6 +974,32 @@ if build_server
   )
 endif
 
+setup_core_src = [
+  'code/qaa/qaa_io.c',
+  'code/qaa/qaa_lzx.c',
+  'code/qaa/qaa_stfs.c',
+  'code/setup/qaa_aes.c',
+  'code/setup/qaa_zip.cpp',
+  'code/setup/qaa_package_find.cpp',
+  'code/setup/qaa_xex.cpp',
+  'code/setup/qaa_ppc_analyse.cpp',
+  'code/setup/qaa_toolchain.cpp',
+]
+
+if build_setup
+  setup_exe = executable(setup_binary_name,
+    setup_core_src + ['code/setup/qaa_setup_main.cpp'],
+    include_directories: include_directories('code', 'code/qaa', 'code/setup'),
+    dependencies: setup_deps,
+    c_args: engine_c_args,
+    cpp_args: engine_cpp_args,
+    link_args: link_args,
+    win_subsystem: 'console',
+    install: true,
+    install_dir: '.',
+  )
+endif
+
 if get_option('audio-tests')
   audio_zone_tests = executable('fnqaa_audio_zone_tests',
     'tests/audio/audiozone_runtime_tests.cpp',
@@ -1020,6 +1059,16 @@ qaa_package_tests = executable('fnqaa_qaa_package_tests',
   c_args: common_c_args,
 )
 test('fnqaa_qaa_package', qaa_package_tests)
+
+# QAA: native fnqaa-setup unit tests (AES-128, SHA-256, ZIP, discovery, PPC analysis).
+qaa_setup_tests = executable('fnqaa_setup_tests',
+  ['tests/qaa_setup_tests.cpp'] + setup_core_src,
+  include_directories: include_directories('code', 'code/qaa', 'code/setup'),
+  dependencies: setup_deps,
+  c_args: common_c_args,
+  cpp_args: common_cpp_args,
+)
+test('fnqaa_setup', qaa_setup_tests)
 
 # QAA: the XMA2 decoder on synthetic data (its transform, windowing and
 # Huffman tables); the test includes code/qaa/qaa_xma2.c itself.
@@ -1296,6 +1345,7 @@ endif
 summary({
   'client executable': build_client ? client_binary_name : 'disabled',
   'dedicated server': build_server ? server_binary_name : 'disabled',
+  'setup tool': build_setup ? setup_binary_name : 'disabled',
   'renderer-dlopen': build_client ? renderer_dlopen : false,
   'renderer modules': build_client and renderer_dlopen ? ', '.join(enabled_renderers) : 'disabled',
   'static renderer': build_client and not renderer_dlopen ? renderer_default : 'disabled',

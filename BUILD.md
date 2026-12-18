@@ -199,7 +199,10 @@ the queue.
    statically;
 3. runs every test headless (`FNQAA_HEADLESS=2`; on Linux the windowless
    client gets a virtual X display from Xvfb with Mesa's software OpenGL, and
-   never maps a window);
+   never maps a window), and builds the clean-room setup kit
+   (`scripts/build_setup_kit.py`: prebuilt `XenonRecomp`, `qaa_guest_runtime`
+   and the headers `fnqaa-setup` compiles modules against, gated by
+   `qaa_guest_tests` on `qaa_synthetic_module`);
 4. packages both archives with `scripts/package_release.py`;
 5. creates the GitHub release on the built commit with both archives,
    `SHA256SUMS.txt` and `release-manifest.json` (version, tag, commit, and
@@ -211,19 +214,22 @@ not part of FnQAA's release.
 
 ### What an archive holds
 
-An archive holds `fnqaa`, `fnqaa-ded`, the three renderer modules,
-README.md, LICENSE, CREDITS.md, an INSTALL.txt, and the setup kit:
-`setup.cmd` or `setup.sh` (from `scripts/release/`) and, under `setup/`, the
-recompile tooling with the repository's layout (`tools/recomp/`, the
-package and XEX readers, the guest runtime's source in `code/guest/`, the
-LZX decoder's source and `data/abi`, `data/recomp`). That is all:
+An archive holds `fnqaa`, `fnqaa-ded`, `fnqaa-setup`, the three renderer
+modules, the prebuilt clean-room `qaa_guest_runtime`, `FnQAA-pkg.fnz`,
+README.md, LICENSE, CREDITS.md, an INSTALL.txt, and under `setup/`, the
+prebuilt clean-room `XenonRecomp` binary, `recompiler.id`, `ui.json`,
+`LICENSE.XenonRecomp`, and the headers `fnqaa-setup` compiles guest modules
+against (`ppc_context.h`, `xboxkrnl_table.inc`, `xam_table.inc`,
+`qaa_module_abi.h`, `ppc_detail.h`, and the x86 SIMDe headers). That is all:
 `package_release.py verify` fails on any other file, on anything named like
 retail data or a recompiled module, and on binaries that link libraries a
 plain Windows or Linux install lacks. Releases never contain the game's data
-or code: users put their package in the release folder and run `setup`,
-which recompiles the game modules from it on their machine (README.md,
-Install). The Linux build needs glibc 2.38 and GCC 12's libstdc++ or newer
-(Ubuntu 24.04, Debian 13, Fedora 39), and links nothing else but libX11.
+or code: users put their package in the release folder and run `fnqaa-setup`,
+which fetches a portable C++ compiler (Zig, SHA-256 verified) on first run
+if needed and recompiles the game modules locally in under a minute
+(README.md, Install). The Linux build needs glibc 2.38 and GCC 12's
+libstdc++ or newer (Ubuntu 24.04, Debian 13, Fedora 39), and links nothing
+else but libX11.
 
 To check an archive locally:
 

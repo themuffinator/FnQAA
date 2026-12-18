@@ -50,6 +50,7 @@ env:
     --wrap-mode=forcefallback
     -Dbuild-client=true
     -Dbuild-server=true
+    -Dbuild-setup=true
     -Drenderer-dlopen=true
     -Drenderers=glx,vk,rtx
     -Drenderer-default=glx
@@ -162,11 +163,14 @@ jobs:
       - name: Run the tests (headless)
         run: ./scripts/msvc-env.ps1 meson test -C build/release --print-errorlogs
 
+      - name: Build the clean-room setup kit (XenonRecomp + guest runtime)
+        run: ./scripts/msvc-env.ps1 python scripts/build_setup_kit.py --out build/setup-kit --work build/setup-kit-work
+
       - name: Stage the install
         run: ./scripts/msvc-env.ps1 meson install -C build/release --no-rebuild --skip-subprojects
 
       - name: Package and verify
-        run: python scripts/package_release.py package --platform windows --stage build/stage --output dist --archive-prefix "${{ needs.prepare.outputs.archive_prefix }}"
+        run: python scripts/package_release.py package --platform windows --stage build/stage --setup-kit build/setup-kit --output dist --archive-prefix "${{ needs.prepare.outputs.archive_prefix }}"
 
       - name: Upload the test logs
         if: failure()
@@ -208,6 +212,8 @@ jobs:
           sudo apt-get -qq -o Acquire::Retries=3 update
           sudo apt-get install -y --no-install-recommends \
             binutils \
+            clang \
+            cmake \
             libasound2-dev \
             libgl-dev \
             libgl1-mesa-dri \
@@ -241,11 +247,14 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp" meson test -C build/release --print-errorlogs
 
+      - name: Build the clean-room setup kit (XenonRecomp + guest runtime)
+        run: python scripts/build_setup_kit.py --out build/setup-kit --work build/setup-kit-work
+
       - name: Stage the install
         run: meson install -C build/release --no-rebuild --skip-subprojects --strip
 
       - name: Package and verify
-        run: python scripts/package_release.py package --platform linux --stage build/stage --output dist --archive-prefix "${{ needs.prepare.outputs.archive_prefix }}"
+        run: python scripts/package_release.py package --platform linux --stage build/stage --setup-kit build/setup-kit --output dist --archive-prefix "${{ needs.prepare.outputs.archive_prefix }}"
 
       - name: Upload the test logs
         if: failure()

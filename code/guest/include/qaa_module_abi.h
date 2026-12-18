@@ -139,7 +139,7 @@ enum {
 };
 
 /* The flags of the ppc_config.h included before this header. */
-static inline uint32_t PpcConfigFlags() {
+static constexpr uint32_t PpcConfigFlags() {
 	uint32_t f = 0;
 #ifdef PPC_CONFIG_SKIP_LR
 	f |= QAA_PPC_CONFIG_SKIP_LR;

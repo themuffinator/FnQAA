@@ -33,7 +33,12 @@ cycle (`python scripts/changelog.py clear-unreleased`).
 - _None yet._
 
 ### Builds and Packaging
-- _None yet._
+- Replaced the Python/CMake/Visual Studio setup scripts in releases with a
+  native `fnqaa-setup` executable and prebuilt clean-room `qaa_guest_runtime`
+  and `XenonRecomp` binaries: players now drop their XBLA package or zip in
+  the release folder and run `fnqaa-setup` once with no Python, Git, CMake,
+  or Visual Studio required (a portable Zig compiler is fetched and SHA-256
+  verified automatically on first run if no compiler is present).
 
 ### Fixes
 - Fixed Campaign and single-player matches stalling in first-person view after the end-of-match camera spin when running above 60 FPS: Match Results now opens reliably, the intermission camera orbits at the original 60 deg/s speed instead of scaling with PC framerate, and dismissing Match Results in Campaign now proceeds to the Course Results screen and restores local game settings.

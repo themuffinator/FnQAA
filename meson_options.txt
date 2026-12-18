@@ -8,6 +8,11 @@ option('build-server',
   value: true,
   description: 'Build the dedicated server executable')
 
+option('build-setup',
+  type: 'boolean',
+  value: true,
+  description: 'Build the native fnqaa-setup tool')
+
 option('renderer-dlopen',
   type: 'boolean',
   value: true,

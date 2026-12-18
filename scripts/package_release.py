@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
 """Package and verify FnQAA release archives (.github/workflows/release.yml).
 
-A release archive holds only FnQAA's own files: the client, the dedicated
-server, the renderer modules, FnQAA-pkg.fnz (FnQAA's PC defaults,
+A release archive holds only FnQAA's own clean-room files: the client, the
+dedicated server, fnqaa-setup, the renderer modules, the prebuilt clean-room
+guest runtime (qaa_guest_runtime), FnQAA-pkg.fnz (FnQAA's PC defaults,
 pkg/baseq3/fnqaa.cfg, which the client runs after the package's own
 default.cfg), README.md, LICENSE, CREDITS.md, a generated INSTALL.txt, and
-the setup kit: setup.cmd or setup.sh and, under setup/,
-FnQAA's recompile tooling (tools/recomp/build.py and what it uses, the
-guest runtime's source, the LZX decoder's source). setup.cmd / setup.sh
-recompile the game modules on the user's machine from their own package
-and install them beside the engine. An archive never holds retail data or
-code derived from it (AGENTS.md): no ref/, nothing built by the recompile
-and nothing extracted from the package. Its file list is fixed: an
-unexpected file fails.
+under setup/, the prebuilt clean-room XenonRecomp binary, ui.json and the
+headers fnqaa-setup compiles modules against. fnqaa-setup recompiles the
+game modules on the user's machine from their own package and installs them
+beside the engine. An archive never holds retail data or code derived from
+it (AGENTS.md): no ref/, no recompiled game/UI modules and nothing extracted
+from the package. Its file list is fixed: an unexpected file fails.
 
   package_release.py version
       print the version from version/fnqaa_version.h
-  package_release.py package --platform windows --stage <meson install dir> --output <dir> [--archive-prefix P]
+  package_release.py package --platform windows --stage <meson install dir> --setup-kit <dir> --output <dir> [--archive-prefix P]
       write <P>-<platform>-x86_64.zip (Windows) or .tar.gz (Linux); P defaults
       to fnqaa-<version>, and the release workflow passes FnQL-style
       fnqaa-<version>-<YYYYMMDD>-<commit> from scripts/manual_release.py
@@ -52,18 +51,32 @@ DOCS = ("README.md", "LICENSE", "CREDITS.md")
 # FnQAA's own data archive, built by meson (scripts/build_root_archive.py)
 # and staged beside the engine, where the client looks for it.
 ROOT_ARCHIVE = build_root_archive.ARCHIVE_NAME
-# The setup kit, shipped under setup/ with the repository's layout (git-tracked
-# and new, not ignored, files under these paths).
-SETUP_KIT = (
-    "tools/recomp", "tools/stfs.py", "tools/xex.py", "tools/bpk.py", "code/guest", "data/abi", "data/recomp",
-    "code/qaa/qaa_lzx.c", "code/qaa/qaa_lzx.h", "code/qaa/qaa_bpk.c", "code/qaa/qaa_bpk.h",
+
+# Required fixed files inside setup/ (from scripts/build_setup_kit.py).
+SETUP_FIXED_DATA = (
+    "setup/recompiler.id",
+    "setup/ui.json",
+    "setup/LICENSE.XenonRecomp",
+    "setup/include/ppc_context.h",
+    "setup/include/xboxkrnl_table.inc",
+    "setup/include/xam_table.inc",
+    "setup/include/qaa_module_abi.h",
+    "setup/include/ppc_detail.h",
+    "setup/include/simde/COPYING",
+    "setup/include/simde/hedley.h",
+    "setup/include/simde/x86/avx.h",
+    "setup/include/simde/x86/sse.h",
+    "setup/include/simde/x86/sse4.1.h",
 )
-SETUP_KIT_EXCLUDE = re.compile(r"^tools/recomp/tests/|__pycache__|\.pyc$")
+# Additional clean-room SIMDe x86 headers permitted under setup/include/simde/.
+SIMDE_ALLOWED = re.compile(
+    r"^setup/include/simde/(COPYING|[A-Za-z0-9_.-]+\.h|x86(/[A-Za-z0-9_.-]+)*\.h)$"
+)
 
 # Names that must never reach an archive, whatever the allow-list says: the
-# recompiled modules, retail files and the package itself.
+# recompiled game/UI modules, retail files and the package itself.
 FORBIDDEN = re.compile(
-    r"(^|/)(ref|build|\.tmp)/|(^|/)native/bin/|(^|/)(lib)?qaa_(qagame|cgame|ui|guest_runtime|synthetic_module)\.(dll|so)$"
+    r"(^|/)(ref|build|\.tmp)/|(^|/)native/bin/|(^|/)(lib)?qaa_(qagame|cgame|ui|synthetic_module)\.(dll|so)$"
     r"|qagameXe|cgameXe|(^|/)default\.xex$|\.(xex|bpk|pe|xma|stfs|bin)$|0ED9DD87|(^|/)584108C8(/|$)",
     re.IGNORECASE,
 )
@@ -88,28 +101,29 @@ def version() -> str:
     return match.group(1)
 
 
-def binaries(platform: str) -> list[str]:
+def stage_binaries(platform: str) -> list[str]:
+    """Binaries produced by Meson and staged in --stage."""
     exe, lib = (".exe", ".dll") if platform == "windows" else ("", ".so")
-    return ["fnqaa" + exe, "fnqaa-ded" + exe] + [f"fnqaa_{r}_{ARCH}{lib}" for r in RENDERERS]
+    return ["fnqaa" + exe, "fnqaa-ded" + exe, "fnqaa-setup" + exe] + [
+        f"fnqaa_{r}_{ARCH}{lib}" for r in RENDERERS
+    ]
 
 
-def launcher(platform: str) -> str:
-    return "setup.cmd" if platform == "windows" else "setup.sh"
+def kit_binaries(platform: str) -> list[str]:
+    """Clean-room binaries produced by scripts/build_setup_kit.py."""
+    if platform == "windows":
+        return ["qaa_guest_runtime.dll", "setup/XenonRecomp.exe"]
+    return ["libqaa_guest_runtime.so", "setup/XenonRecomp"]
 
 
-def setup_kit() -> list[str]:
-    """The kit's files, as repository paths."""
-    out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--cached", "--others", "--exclude-standard",
-                          "--", *SETUP_KIT], check=True, capture_output=True, text=True).stdout
-    files = sorted({f for f in out.splitlines() if f and not SETUP_KIT_EXCLUDE.search(f) and (ROOT / f).is_file()})
-    if "tools/recomp/build.py" not in files:
-        raise SystemExit("the setup kit is missing tools/recomp/build.py")
-    return files
+def binaries(platform: str) -> list[str]:
+    """Every native executable and shared library verified for imports."""
+    return stage_binaries(platform) + kit_binaries(platform)
 
 
 def expected_files(platform: str) -> list[str]:
-    kit = ["setup/" + f for f in setup_kit()]
-    return binaries(platform) + [ROOT_ARCHIVE] + list(DOCS) + ["INSTALL.txt", launcher(platform)] + kit
+    """Fixed files required in every archive (additional SIMDe x86 .h headers are validated separately)."""
+    return binaries(platform) + [ROOT_ARCHIVE] + list(DOCS) + ["INSTALL.txt"] + list(SETUP_FIXED_DATA)
 
 
 def default_prefix() -> str:
@@ -132,19 +146,24 @@ def archive_name(platform: str, prefix: str) -> str:
 def install_text(platform: str, ver: str) -> str:
     win = platform == "windows"
     exe = "fnqaa.exe" if win else "./fnqaa"
-    setup = "setup.cmd" if win else "./setup.sh"
-    tools = ("""       winget install Python.Python.3.13 Git.Git Kitware.CMake Ninja-build.Ninja LLVM.LLVM
-       python -m pip install cryptography
-   and Visual Studio 2022, or its Build Tools, with the C++ workload (clang
-   links with its Windows SDK and C++ libraries)."""
-             if win else """       sudo apt install python3 python3-cryptography git cmake ninja-build clang""")
+    setup = "fnqaa-setup.exe" if win else "./fnqaa-setup"
+    compiler_note = (
+        "On first run it automatically downloads a portable C++ compiler\n"
+        "   (Zig, ~100 MB, SHA-256 verified and cached under %LOCALAPPDATA%\\FnQAA).\n"
+        "   No Python, Git, CMake, or Visual Studio installation is required."
+        if win else
+        "If clang++ is installed it uses it directly; otherwise it automatically\n"
+        "   downloads a portable C++ compiler (Zig, ~57 MB, SHA-256 verified and\n"
+        "   cached under ~/.cache/fnqaa). No Python, Git, or CMake is required."
+    )
     openal = ("OpenAL Soft (soft_oal.dll or OpenAL32.dll beside fnqaa.exe,\nor installed)"
               if win else "OpenAL (libopenal.so.1, the libopenal1 package)")
     return f"""FnQAA {ver} ({platform} {ARCH})
 ==========================
 
 FnQAA runs Quake Arena Arcade from your own copy of the game. This archive
-holds the engine and a setup kit; it contains no game data and no game code.
+holds the engine, the clean-room guest runtime and fnqaa-setup; it contains
+no game data and no game code.
 
 1. Put your copy of the game in this folder, as you have it:
    - the XBLA zip ("Quake Arena Arcade (World) (XBLA).zip"), or that zip
@@ -155,10 +174,10 @@ holds the engine and a setup kit; it contains no game data and no game code.
    Nothing needs extracting beyond that: the engine reads the game's data
    inside the package, and never changes it.
 
-2. Run {setup} once. It finds the game, recompiles its game code on this
-   machine (a few minutes) and installs it in this folder. It needs, and
-   tells you if any is missing:
-{tools}
+2. Run {setup} once (on Windows you can double-click it, or drag your XBLA
+   zip onto it). It finds your game package, recompiles its game modules
+   locally in under a minute and installs them in this folder.
+   {compiler_note}
 
 3. Start {exe}.
 
@@ -168,6 +187,8 @@ To keep the game elsewhere, run {setup} --package <path> and start
 {exe} +set fs_qaaPackage <path>.
 
 FnQAA is GPL-2.0 (LICENSE); CREDITS.md lists the engine's lineage.
+setup/LICENSE.XenonRecomp and setup/include/simde/COPYING hold the MIT
+licences for the bundled XenonRecomp binary and SIMDe headers.
 """
 
 
@@ -176,13 +197,34 @@ def check_name(name: str) -> None:
         raise SystemExit(f"refusing to package {name}: retail data or recompiled code never ships")
 
 
-def package(platform: str, stage: Path, output: Path, prefix: str) -> Path:
+def collect_setup_kit_files(platform: str, setup_kit_dir: Path) -> dict[str, Path]:
+    if not setup_kit_dir.is_dir():
+        raise SystemExit(f"{setup_kit_dir} does not exist: run scripts/build_setup_kit.py first")
+    files: dict[str, Path] = {}
+    for p in sorted(setup_kit_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(setup_kit_dir).as_posix()
+        check_name(rel)
+        files[rel] = p
+
+    required = set(kit_binaries(platform)) | set(SETUP_FIXED_DATA)
+    missing = sorted(required - set(files))
+    if missing:
+        raise SystemExit(f"{setup_kit_dir}: missing setup kit files: {missing}")
+    unexpected = sorted(k for k in files if k not in required and not SIMDE_ALLOWED.match(k))
+    if unexpected:
+        raise SystemExit(f"{setup_kit_dir}: unexpected files in setup kit: {unexpected}")
+    return files
+
+
+def package(platform: str, stage: Path, setup_kit_dir: Path, output: Path, prefix: str) -> Path:
     ver = version()
     base = archive_name(platform, prefix).removesuffix(".zip").removesuffix(".tar.gz")
     if not ARCHIVE_NAME.match(archive_name(platform, prefix)):
         raise SystemExit(f"archive prefix {prefix!r} does not give a valid archive name")
     sources: dict[str, Path | bytes] = {}
-    for name in binaries(platform):
+    for name in stage_binaries(platform):
         path = stage / name
         if not path.is_file():
             raise SystemExit(f"{path} is missing: meson install did not stage it")
@@ -198,11 +240,9 @@ def package(platform: str, stage: Path, output: Path, prefix: str) -> Path:
     for name in DOCS:
         sources[name] = ROOT / name
     sources["INSTALL.txt"] = install_text(platform, ver).encode()
-    # setup.cmd gets CRLF line endings (cmd.exe misreads labels in LF files)
-    script = (ROOT / "scripts" / "release" / launcher(platform)).read_bytes().replace(b"\r\n", b"\n")
-    sources[launcher(platform)] = script.replace(b"\n", b"\r\n") if platform == "windows" else script
-    for name in setup_kit():
-        sources["setup/" + name] = ROOT / name
+    for name, path in collect_setup_kit_files(platform, setup_kit_dir).items():
+        sources[name] = path
+
     extra = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*")
                    if p.is_file() and p.relative_to(stage).as_posix() not in sources)
     if extra:
@@ -213,6 +253,7 @@ def package(platform: str, stage: Path, output: Path, prefix: str) -> Path:
 
     output.mkdir(parents=True, exist_ok=True)
     archive = output / archive_name(platform, prefix)
+    exec_names = set(binaries(platform))
     if platform == "windows":
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
             for name, src in sources.items():
@@ -228,7 +269,7 @@ def package(platform: str, stage: Path, output: Path, prefix: str) -> Path:
                 data = src if isinstance(src, bytes) else src.read_bytes()
                 info = tarfile.TarInfo(f"{base}/{name}")
                 info.size, info.mtime = len(data), mtime
-                info.mode = 0o755 if name in binaries(platform) or name.endswith(".sh") else 0o644
+                info.mode = 0o755 if name in exec_names else 0o644
                 tf.addfile(info, io.BytesIO(data))
     print(f"wrote {archive} ({archive.stat().st_size} bytes)")
     return archive
@@ -306,8 +347,10 @@ def verify(archive: Path, prefix: str | None = None) -> None:
             raise SystemExit(f"{archive.name}: {name} is not under {base}/")
         names.add(PurePosixPath(*path.parts[1:]).as_posix())
     expected = set(expected_files(platform))
-    if names != expected:
-        raise SystemExit(f"{archive.name}: unexpected {sorted(names - expected)}, missing {sorted(expected - names)}")
+    missing = sorted(expected - names)
+    unexpected = sorted(n for n in (names - expected) if not SIMDE_ALLOWED.match(n))
+    if missing or unexpected:
+        raise SystemExit(f"{archive.name}: unexpected {unexpected}, missing {missing}")
     try:
         build_root_archive.check_archive(io.BytesIO(files[f"{base}/{ROOT_ARCHIVE}"]), f"{archive.name}: {ROOT_ARCHIVE}")
     except (ValueError, zipfile.BadZipFile) as exc:
@@ -359,6 +402,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("package")
     p.add_argument("--platform", choices=("windows", "linux"), required=True)
     p.add_argument("--stage", type=Path, required=True, help="the meson install prefix")
+    p.add_argument("--setup-kit", type=Path, required=True, help="prebuilt clean-room setup kit (scripts/build_setup_kit.py)")
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--archive-prefix", help="default fnqaa-<version>; the workflow passes manual_release.py's")
     v = sub.add_parser("verify")
@@ -376,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         print(version())
     elif args.command == "package":
         prefix = args.archive_prefix or default_prefix()
-        verify(package(args.platform, args.stage.resolve(), args.output, prefix), prefix)
+        verify(package(args.platform, args.stage.resolve(), args.setup_kit.resolve(), args.output, prefix), prefix)
     elif args.command == "verify":
         for archive in args.archives:
             verify(archive, args.archive_prefix)

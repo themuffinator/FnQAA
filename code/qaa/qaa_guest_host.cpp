@@ -215,13 +215,17 @@ bool FileExists( const char *path ) {
 }
 
 /*
- * The libraries tools/recomp/build.py makes: qaa_modulePath if set, else
- * the install folder, else a source build's build/recomp/native/bin.
+ * The libraries fnqaa-setup (or tools/recomp/build.py) makes: qaa_modulePath
+ * if set, else the install folder, else a source build's build/recomp/native/bin.
+ * Prefer a folder that holds both the guest runtime and the recompiled modules
+ * (in a release, qaa_guest_runtime ships beside the engine before fnqaa-setup
+ * has built qaa_qagame/qaa_cgame/qaa_ui).
  */
 bool FindModuleDir( void ) {
 	char candidates[3][MAX_OSPATH];
 	int count = 0;
-	char probe[MAX_OSPATH];
+	char runtimeProbe[MAX_OSPATH];
+	char moduleProbe[MAX_OSPATH];
 	const char *base = Cvar_VariableString( "fs_basepath" );
 
 	if ( qaa_modulePath->string[0] ) {
@@ -231,12 +235,23 @@ bool FindModuleDir( void ) {
 		Com_sprintf( candidates[count++], MAX_OSPATH, "%s%c..%crecomp%cnative%cbin", base, PATH_SEP, PATH_SEP,
 			PATH_SEP, PATH_SEP, PATH_SEP );
 	}
+	int runtimeOnly = -1;
 	for ( int i = 0; i < count; i++ ) {
-		LibraryPath( probe, sizeof( probe ), candidates[i], "qaa_guest_runtime" );
-		if ( FileExists( probe ) ) {
-			Q_strncpyz( moduleDir, candidates[i], sizeof( moduleDir ) );
-			return true;
+		LibraryPath( runtimeProbe, sizeof( runtimeProbe ), candidates[i], "qaa_guest_runtime" );
+		if ( FileExists( runtimeProbe ) ) {
+			LibraryPath( moduleProbe, sizeof( moduleProbe ), candidates[i], "qaa_qagame" );
+			if ( FileExists( moduleProbe ) ) {
+				Q_strncpyz( moduleDir, candidates[i], sizeof( moduleDir ) );
+				return true;
+			}
+			if ( runtimeOnly < 0 ) {
+				runtimeOnly = i;
+			}
 		}
+	}
+	if ( runtimeOnly >= 0 ) {
+		Q_strncpyz( moduleDir, candidates[runtimeOnly], sizeof( moduleDir ) );
+		return true;
 	}
 	return false;
 }
@@ -293,11 +308,11 @@ bool QAA_Host_Init( void ) {
 
 	qaa_modulePath = Cvar_Get( "qaa_modulePath", "", CVAR_INIT | CVAR_PROTECTED );
 	Cvar_SetDescription( qaa_modulePath, "Folder holding the guest runtime and QAA's recompiled game modules "
-		"(made from your package by tools/recomp/build.py). Empty: the install folder, then build/recomp/native/bin." );
+		"(made from your package by fnqaa-setup). Empty: the install folder, then build/recomp/native/bin." );
 
 	if ( !FindModuleDir() ) {
 		Com_Printf( S_COLOR_YELLOW "WARNING: no recompiled QAA modules found (qaa_modulePath '%s'); "
-			"run tools/recomp/build.py on your package\n", qaa_modulePath->string );
+			"run fnqaa-setup on your package\n", qaa_modulePath->string );
 		return false;
 	}
 	LibraryPath( path, sizeof( path ), moduleDir, "qaa_guest_runtime" );
@@ -361,7 +376,11 @@ qaa_module *QAA_Host_LoadModule( const char *name ) {
 	LibraryPath( path, sizeof( path ), moduleDir, file );
 	qaa_module *module = api.qaa_module_load( guest, path, error, sizeof( error ) );
 	if ( !module ) {
-		Com_Printf( S_COLOR_YELLOW "WARNING: could not load %s: %s\n", path, error );
+		if ( !FileExists( path ) ) {
+			Com_Printf( S_COLOR_YELLOW "WARNING: %s is missing; run fnqaa-setup on your Quake Arena Arcade package\n", path );
+		} else {
+			Com_Printf( S_COLOR_YELLOW "WARNING: could not load %s: %s\n", path, error );
+		}
 		return nullptr;
 	}
 	Com_Printf( "QAA %s: %s (image %08X-%08X)\n", name, path, api.qaa_module_base( module ),

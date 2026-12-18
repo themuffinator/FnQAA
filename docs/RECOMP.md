@@ -24,14 +24,21 @@ below is installed and names the missing ones with how to install them, and
 builds the LZX helper `tools/xex.py` needs (`<out>/tools/qaa_lzx`, from
 `code/qaa/qaa_lzx.c`) unless `QAA_LZX_DLL` names one.
 
-A release carries this script and what it needs under `setup/`
-(`scripts/package_release.py` lists the files) with `setup.cmd` and
-`setup.sh` beside the engine. Run from a release, `build.py` looks for the
-package in the release folder, unpacks it from the XBLA zip into
-`584108C8/000D0000/` there (once; the engine reads the package, not the
-zip), and copies the runtime, the modules and the XEX header into the
-release folder (`--install <dir>` elsewhere, `--no-install` not at all),
-where the engine loads them.
+A release instead ships the native `fnqaa-setup` binary (`code/setup/`),
+the prebuilt clean-room `qaa_guest_runtime` library beside the engine, and
+under `setup/` the prebuilt clean-room `XenonRecomp` binary, `ui.json`, and
+headers (`scripts/build_setup_kit.py`, `scripts/package_release.py`). Run
+from a release, `fnqaa-setup` looks for the package in the release folder,
+unpacks it from the XBLA zip into `584108C8/000D0000/` there (once; the
+engine reads the package, not the zip), uses system `clang++` (Linux) or
+auto-fetches a pinned portable Zig compiler (SHA-256 verified and cached),
+analyses and runs `XenonRecomp`, compiles each generated module as a
+freestanding shared library (`-shared -nostdlib`, zero external DLL/CRT
+dependencies), and installs the modules and `qaa_default_xex_header.bin`
+into the release folder (`--install <dir>` elsewhere, `--no-install` not at
+all). Players need no Python, Git, CMake, Ninja, or Visual Studio.
+`tools/recomp/build.py` remains for source builds and developer diagnostics
+(`XenonAnalyse` cross-checks, `qaa_gate`, `qaa_guest_tests`).
 
 Everything else goes to `build/recomp/` (ignored by git; in a release,
 `setup/build/recomp/`):

@@ -5,6 +5,7 @@
 # Scratch and build output
 /.tmp/
 /.agents/tmp/
+/.agents/temp/
 /build*/
 /builddir*/
 __pycache__/

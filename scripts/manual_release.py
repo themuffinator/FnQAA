@@ -411,11 +411,11 @@ def fallback_highlights(commits: list[dict[str, str]]) -> str:
 # Every release says this: what it holds and how a user sets it up (README.md, Install).
 GETTING_STARTED = """## Getting started
 
-FnQAA runs Quake Arena Arcade from your own copy of the game. The archives hold the engine and a setup kit, and no game data or game code.
+FnQAA runs Quake Arena Arcade from your own copy of the game. The archives hold the engine, the clean-room guest runtime and `fnqaa-setup`, and no game data or game code.
 
 1. Download the archive for your platform and extract it.
 2. Put your copy of the game in that folder, as you have it: the XBLA zip (`Quake Arena Arcade (World) (XBLA).zip`) or the zip extracted, the `Content` folder copied from your Xbox 360 or its storage device, or the package file `0ED9DD87...` itself. Nothing else needs extracting: the game's data is read inside the package, in place, and never changed.
-3. Run `setup.cmd` (Windows) or `./setup.sh` (Linux) once. It finds the game, recompiles its game code (a few minutes) and installs it in the folder. It checks first for what it needs and says how to install anything missing: Python 3 with `cryptography`, git, CMake, Ninja and clang (LLVM), plus Visual Studio 2022 or its Build Tools with the C++ workload on Windows.
+3. Run `fnqaa-setup.exe` (Windows — you can double-click it or drag the XBLA zip onto it) or `./fnqaa-setup` (Linux) once. It finds the game, fetches a portable C++ compiler on first run if needed (Zig, SHA-256 verified and cached; on Linux system `clang++` is used when installed), recompiles the game's modules locally in under a minute and installs them in the folder. No Python, Git, CMake, or Visual Studio required.
 4. Start `fnqaa`.
 
 Audio needs OpenAL Soft (`soft_oal.dll` or `OpenAL32.dll` on Windows, `libopenal.so.1` on Linux). Each archive's INSTALL.txt repeats these steps, and SHA256SUMS.txt lists the archives' checksums."""

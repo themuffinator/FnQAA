@@ -183,13 +183,18 @@ class PackagingTests(TempDir):
         self.assertFalse(ok("fnqaa-../x-linux-x86_64.tar.gz"))
 
     def test_retail_and_recompiled_names_never_ship(self):
-        bad = ["d/qaa_qagame.dll", "d/libqaa_ui.so", "d/qaa_guest_runtime.dll", "d/584108C8/000D0000/x",
+        bad = ["d/qaa_qagame.dll", "d/libqaa_ui.so", "d/qaa_synthetic_module.dll", "d/584108C8/000D0000/x",
                "d/setup/build/recomp/x", "d/ref/a", "d/default.xex", "d/qaa_default_xex_header.bin",
                "d/baseq3/pak0.bpk"]
         for name in bad:
             self.assertTrue(package_release.FORBIDDEN.search(name), name)
-        for name in package_release.setup_kit():
-            self.assertFalse(package_release.FORBIDDEN.search("d/setup/" + name), name)
+        for plat in ("windows", "linux"):
+            for name in package_release.expected_files(plat):
+                self.assertFalse(package_release.FORBIDDEN.search("d/" + name), (plat, name))
+        self.assertTrue(package_release.SIMDE_ALLOWED.match("setup/include/simde/x86/sse2.h"))
+        self.assertTrue(package_release.SIMDE_ALLOWED.match("setup/include/simde/COPYING"))
+        self.assertFalse(package_release.SIMDE_ALLOWED.match("setup/include/simde/arm/neon.h"))
+        self.assertFalse(package_release.SIMDE_ALLOWED.match("setup/include/simde/x86/evil.dll"))
 
     def test_root_archive_holds_the_pc_config_and_builds_the_same_bytes(self):
         first, second = self.tmp / "a" / "FnQAA-pkg.fnz", self.tmp / "b" / "FnQAA-pkg.fnz"
