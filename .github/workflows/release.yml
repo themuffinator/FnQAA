@@ -61,6 +61,7 @@ env:
 jobs:
   prepare:
     name: Resolve release metadata
+    timeout-minutes: 30
     runs-on: ubuntu-24.04
     outputs:
       build_number: ${{ steps.meta.outputs.build_number }}
@@ -122,6 +123,7 @@ jobs:
   windows:
     name: Build Windows x86_64 (MSVC)
     needs: prepare
+    timeout-minutes: 180
     runs-on: windows-2022
     # pwsh runs each step as one script and only checks the last native exit
     # code, so every pwsh step below runs one command.
@@ -192,6 +194,7 @@ jobs:
   linux:
     name: Build Linux x86_64 (GCC)
     needs: prepare
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -277,6 +280,7 @@ jobs:
   publish:
     name: Create the GitHub release
     needs: [prepare, windows, linux]
+    timeout-minutes: 180
     runs-on: ubuntu-24.04
     permissions:
       contents: write
