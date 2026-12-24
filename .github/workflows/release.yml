@@ -183,6 +183,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: release-windows-x86_64
           path: dist/*.zip
           if-no-files-found: error
@@ -267,6 +268,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: release-linux-x86_64
           path: dist/*.tar.gz
           if-no-files-found: error
