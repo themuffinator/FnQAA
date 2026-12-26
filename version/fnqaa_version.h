@@ -14,9 +14,9 @@
 
 #define FNQAA_VERSION_MAJOR 0
 #define FNQAA_VERSION_MINOR 0
-#define FNQAA_VERSION_PATCH 2
+#define FNQAA_VERSION_PATCH 3
 #define FNQAA_VERSION_TWEAK 0
-#define FNQAA_VERSION_STRING "0.0.2"
+#define FNQAA_VERSION_STRING "0.0.3"
 
 /* Release builds stamp FNQAA_VERSION_TWEAK and the version strings with the
  * build number (scripts/manual_release.py stamp-version): the commits since
@@ -29,7 +29,7 @@
 #define FNQAA_HOMEPATH_NAME_UNIX ".fnqaa"
 #define FNQAA_HOMEPATH_NAME_MACOSX "FnQAA"
 
-#define FNQAA_WINDOWS_FILE_VERSION 0,0,2,0
-#define FNQAA_WINDOWS_PRODUCT_VERSION 0,0,2,0
+#define FNQAA_WINDOWS_FILE_VERSION 0,0,3,0
+#define FNQAA_WINDOWS_PRODUCT_VERSION 0,0,3,0
 
 #endif
